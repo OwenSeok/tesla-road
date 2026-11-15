@@ -1,0 +1,63 @@
+import type { LaneId } from './config';
+
+export interface ConstructionZone {
+  lane: LaneId;
+  start: number;
+  end: number;
+}
+
+export interface Car {
+  id: number;
+  /** 앞범퍼 위치 (m) */
+  x: number;
+  /** 논리적으로 점유 중인 차선 */
+  lane: LaneId;
+  /** 렌더링용 연속 차선 좌표 (차선 변경 애니메이션) */
+  laneY: number;
+  v: number;
+  a: number;
+  /** 희망 속도 */
+  v0: number;
+  /** 목적지 위치 (m) */
+  destination: number;
+  /** CONFIG.exits 인덱스, -1 = 통과 차량 */
+  exitIndex: number;
+  color: string;
+
+  targetLane: LaneId;
+  /** 차선 변경 신호(깜빡이) — V2V로 공유됨 */
+  intentLane: LaneId | null;
+  laneChangeCooldown: number;
+  /** 이 차가 알고 있는 공사 구간 (브로드캐스트 또는 육안) */
+  knownZone: ConstructionZone | null;
+  /** 공사 구간 회피 합류 중 */
+  merging: boolean;
+  /** 다른 차의 합류를 위해 양보 중 */
+  yielding: boolean;
+  spawnTime: number;
+}
+
+/** V2V로 주기적으로 송신되는 상태 메시지 */
+export interface V2VMessage {
+  id: number;
+  x: number;
+  lane: LaneId;
+  v: number;
+  intentLane: LaneId | null;
+}
+
+export type BroadcastEvent =
+  | { type: 'construction-start'; zone: ConstructionZone; time: number }
+  | { type: 'construction-end'; zone: ConstructionZone; time: number };
+
+export interface SimStats {
+  time: number;
+  active: number;
+  queued: number;
+  exited: number;
+  missed: number;
+  avgSpeedKmh: number;
+  throughputPerMin: number;
+  merging: number;
+  yielding: number;
+}
