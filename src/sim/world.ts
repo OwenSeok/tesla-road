@@ -1,4 +1,4 @@
-import { CONFIG, LANES, type LaneId } from './config';
+import { ALL_LANES, CONFIG, type DriveLane } from './config';
 import { computeAccel, decideLane, laneForRemaining } from './agent';
 import type { BroadcastEvent, Car, ConstructionZone, SimStats } from './types';
 import { V2VNetwork } from './v2v';
@@ -8,7 +8,7 @@ interface SpawnSpec {
   destination: number;
   color: string;
   v0: number;
-  lane: LaneId;
+  lane: DriveLane;
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -18,8 +18,14 @@ export class World {
   time = 0;
   net = new V2VNetwork();
   zone: ConstructionZone | null = null;
-  zoneLane: LaneId = CONFIG.construction.defaultLane;
+  zoneLane: DriveLane = CONFIG.construction.defaultLane;
+  /** 공사 시작 위치 (m) */
+  zoneStart = CONFIG.construction.start;
   v2vEnabled = true;
+  /** 1차선 공사 시 왼쪽 비상차선 우회 허용 */
+  emergencyDiversion = CONFIG.emergencyLane.enabledByDefault;
+  /** 2차선 공사 시 왼쪽 비상차선 개방 */
+  laneTwoShoulder = CONFIG.emergencyLane.lane2Zone.enabledByDefault;
   /** 분당 자동 스폰 대수 */
   autoSpawnRate = 30;
   exited = 0;
@@ -45,8 +51,8 @@ export class World {
     if (active && !this.zone) {
       const zone: ConstructionZone = {
         lane: this.zoneLane,
-        start: CONFIG.construction.start,
-        end: CONFIG.construction.end,
+        start: this.zoneStart,
+        end: this.zoneStart + CONFIG.construction.length,
       };
       this.zone = zone;
       this.net.broadcast({ type: 'construction-start', zone, time: this.time });
@@ -57,8 +63,26 @@ export class World {
     }
   }
 
-  setZoneLane(lane: LaneId): void {
+  setEmergencyDiversion(enabled: boolean): void {
+    this.emergencyDiversion = enabled;
+  }
+
+  setLaneTwoShoulder(enabled: boolean): void {
+    this.laneTwoShoulder = enabled;
+  }
+
+  setZoneLane(lane: DriveLane): void {
     this.zoneLane = lane;
+    this.reissueZone();
+  }
+
+  setZoneStart(start: number): void {
+    this.zoneStart = start;
+    this.reissueZone();
+  }
+
+  /** 공사가 진행 중이면 변경된 설정으로 다시 브로드캐스트 */
+  private reissueZone(): void {
     if (this.zone) {
       this.setConstruction(false);
       this.setConstruction(true);
@@ -130,7 +154,7 @@ export class World {
 
   /** 수치 오차로 인한 겹침 방지용 안전망 */
   private enforceNoOverlap(): void {
-    for (const lane of LANES) {
+    for (const lane of ALL_LANES) {
       const inLane = this.cars.filter((c) => c.lane === lane).sort((p, q) => q.x - p.x);
       for (let i = 1; i < inLane.length; i++) {
         const lead = inLane[i - 1];
@@ -188,9 +212,9 @@ export class World {
   }
 
   private makeSpec(): SpawnSpec {
-    // 목적지 분포: A 20%, B 25%, C 25%, 통과 30%
+    // 목적지 분포: A·B·C·통과 각 25% (진입구에서 1·2차선으로 고르게 나뉘도록)
     const r = Math.random();
-    const exitIndex = r < 0.2 ? 0 : r < 0.45 ? 1 : r < 0.7 ? 2 : -1;
+    const exitIndex = r < 0.25 ? 0 : r < 0.5 ? 1 : r < 0.75 ? 2 : -1;
     const destination =
       exitIndex >= 0
         ? CONFIG.exits[exitIndex].x
@@ -209,36 +233,46 @@ export class World {
     if (this.queue.length === 0) return;
     this.net.publish(this.cars);
     const left: SpawnSpec[] = [];
-    const used = new Set<LaneId>();
+    const used = new Set<DriveLane>();
     for (const spec of this.queue) {
-      // 목표 차선 입구가 막혀 있으면 대기 (다른 차선 차는 먼저 진입 가능)
-      if (used.has(spec.lane)) {
+      // 목표 차선 입구가 막혀 있으면 인접 차선으로 진입 (진입 후 목표 차선으로 이동)
+      const candidates = [spec.lane, spec.lane - 1, spec.lane + 1].filter(
+        (l): l is DriveLane => l >= 1 && l <= 3,
+      );
+      let lane: DriveLane | null = null;
+      let last: ReturnType<typeof this.net.lastIn> = null;
+      for (const l of candidates) {
+        if (used.has(l)) continue;
+        const lastInLane = this.net.lastIn(l);
+        if (lastInLane && lastInLane.x < CONFIG.car.length + CONFIG.spawn.clearance) continue;
+        lane = l;
+        last = lastInLane;
+        break;
+      }
+      if (lane === null) {
         left.push(spec);
         continue;
       }
-      const last = this.net.lastIn(spec.lane);
-      if (last && last.x < CONFIG.car.length + CONFIG.spawn.clearance) {
-        left.push(spec);
-        continue;
-      }
-      used.add(spec.lane);
+      used.add(lane);
       const v = last ? Math.min(spec.v0, last.v + 2) : spec.v0 * 0.9;
       this.cars.push({
         id: this.nextId++,
         x: 0,
-        lane: spec.lane,
-        laneY: spec.lane,
+        lane,
+        laneY: lane,
         v,
         a: 0,
         v0: spec.v0,
         destination: spec.destination,
         exitIndex: spec.exitIndex,
         color: spec.color,
-        targetLane: spec.lane,
+        targetLane: lane,
         intentLane: null,
         laneChangeCooldown: 0,
         // 네트워크 접속 시 현재 진행 중인 인프라 이벤트를 수신
         knownZone: this.v2vEnabled ? this.zone : null,
+        shiftZone: null,
+        shiftPlan: lane,
         merging: false,
         yielding: false,
         spawnTime: this.time,
@@ -275,6 +309,7 @@ export class World {
       throughputPerMin: elapsed > 0 ? (this.exitTimes.length * 60) / elapsed : 0,
       merging: this.cars.filter((c) => c.merging).length,
       yielding: this.cars.filter((c) => c.yielding).length,
+      onShoulder: this.cars.filter((c) => c.lane === 0).length,
     };
   }
 

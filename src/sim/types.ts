@@ -1,7 +1,7 @@
-import type { LaneId } from './config';
+import type { DriveLane, LaneId } from './config';
 
 export interface ConstructionZone {
-  lane: LaneId;
+  lane: DriveLane;
   start: number;
   end: number;
 }
@@ -30,6 +30,10 @@ export interface Car {
   laneChangeCooldown: number;
   /** 이 차가 알고 있는 공사 구간 (브로드캐스트 또는 육안) */
   knownZone: ConstructionZone | null;
+  /** 2차선 공사 시 한 차선씩 왼쪽으로 이동하는 계획을 세운 공사 구간 (구간이 바뀌면 재계획) */
+  shiftZone: ConstructionZone | null;
+  /** 위 계획의 목표 차선: 1차선→0(비상차선), 2차선→1차선 */
+  shiftPlan: LaneId;
   /** 공사 구간 회피 합류 중 */
   merging: boolean;
   /** 다른 차의 합류를 위해 양보 중 */
@@ -60,4 +64,6 @@ export interface SimStats {
   throughputPerMin: number;
   merging: number;
   yielding: number;
+  /** 비상차선 주행 중인 차 */
+  onShoulder: number;
 }

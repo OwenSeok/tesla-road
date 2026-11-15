@@ -64,6 +64,10 @@ header p {
   outline: 3px solid rgba(255, 140, 0, 0.7);
 }
 
+.legend i.closed {
+  background: repeating-linear-gradient(135deg, #2a2d31 0 3px, #8b919c 3px 5px);
+}
+
 .panels {
   display: grid;
   grid-template-columns: 1.4fr 1fr 1fr;

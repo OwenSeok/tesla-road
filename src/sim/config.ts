@@ -1,20 +1,20 @@
 /** 모든 단위: 거리 m, 시간 s, 속도 m/s */
 export const CONFIG = {
-  /** 화면에 보이는 도로 길이 */
-  roadLength: 1000,
+  /** 화면에 보이는 도로 길이 (1km 합류 버퍼가 들어가도록 2.4km) */
+  roadLength: 2400,
   laneCount: 3,
   /** 출구(오프램프) 위치 — 모두 3차선(오른쪽) 쪽으로 빠진다 */
   exits: [
-    { name: 'A', x: 300, color: '#4aa3ff' },
-    { name: 'B', x: 600, color: '#3ddc84' },
-    { name: 'C', x: 900, color: '#c084fc' },
+    { name: 'A', x: 800, color: '#4aa3ff' },
+    { name: 'B', x: 1400, color: '#3ddc84' },
+    { name: 'C', x: 2200, color: '#c084fc' },
   ],
   /** 통과 차량: 도로 끝을 지나 멀리 가는 차 */
   through: { name: '통과', distanceBeyond: 1500, color: '#ff5a5f' },
 
   /** 차선 배정 규칙: 남은 거리 기준 (멀수록 1차선) */
-  lane1MinRemaining: 1000,
-  lane2MinRemaining: 350,
+  lane1MinRemaining: 1500,
+  lane2MinRemaining: 600,
   /** 실제 출구가 목적지인 차는 이 거리 안에서 반드시 3차선 */
   exitPrepDistance: 250,
 
@@ -36,19 +36,66 @@ export const CONFIG = {
   },
 
   construction: {
-    defaultLane: 2 as 1 | 2 | 3,
-    start: 420,
-    end: 540,
+    /** 공사 차선 기본값 (비상차선 우회는 1차선 공사일 때만 쓰인다) */
+    defaultLane: 1 as 1 | 2 | 3,
+    /** 공사 시작 위치 기본값 (컨트롤에서 선택 가능) */
+    start: 400,
+    /** 공사 구간 길이 */
+    length: 120,
+    /** 컨트롤에서 선택할 수 있는 공사 시작 위치 범위/간격 */
+    minStart: 200,
+    maxStart: 1600,
+    startStep: 50,
     speedLimit: 16, // 공사 구간 옆 차선 제한 속도 (~58 km/h)
     /** V2V 브로드캐스트를 받은 차가 미리 합류를 시작하는 거리 */
     v2vLookahead: 380,
     /** V2V 없이 눈으로 보고 알게 되는 거리 */
     sightDistance: 70,
+    /**
+     * 2차선 공사 시, 공사 구간 끝에서 출구까지 이 거리 이내인 차는
+     * 왼쪽(1차선/비상차선)으로 가지 않고 공사 구간 전에 미리 3차선으로 빠져 있어도 된다.
+     */
+    exitLane3Distance: 1000,
+  },
+
+  /**
+   * 비상차선(갓길). 평상시 폐쇄. 1차선 공사 때만 왼쪽(1차선 옆) 비상차선이 우회로로 열린다.
+   * 오른쪽(3차선 옆) 비상차선은 출구·긴급 전용이라 일반 우회로는 쓰지 않는다.
+   */
+  emergencyLane: {
+    /** 우회 토글 초기값 */
+    enabledByDefault: true,
+    /** 공사 시작점 몇 m 앞부터 비상차선으로 진입할 수 있는지 */
+    entryTaper: 250,
+    /** 공사 끝 지점으로부터 이만큼 지난 뒤 1차선으로 재합류 (합류 버퍼, 기본 1km) */
+    rejoinBuffer: 1000,
+    /** 재합류 지점 이후 비상차선이 계속 이어지는 길이 (합류 가능 구간) */
+    rejoinTaper: 150,
+    /**
+     * 비상차선으로 공사 구간 옆을 지날 때 제한 속도(m/s).
+     * null이면 제한 없음 — 공사가 없을 때 1차선을 달리는 속도(희망 속도)를 그대로 유지한다.
+     */
+    speedLimit: null as number | null,
+    /**
+     * 2차선 공사 시 비상차선 개방: 1차선 차량은 비상차선으로, 2차선 차량은 1차선으로 한 차선씩 왼쪽 이동.
+     * 개방 구간 = [공사 시작 - openBefore, 공사 끝 + openAfter] (+ 재합류용 rejoinTaper)
+     */
+    lane2Zone: {
+      enabledByDefault: true,
+      openBefore: 750,
+      openAfter: 500,
+    },
   },
 
   spawn: { clearance: 14 },
   urgencyDistance: 120,
 };
 
-export type LaneId = 1 | 2 | 3;
-export const LANES: LaneId[] = [1, 2, 3];
+/** 주행 차선 */
+export type DriveLane = 1 | 2 | 3;
+/** 0 = 왼쪽 비상차선, 1~3 = 주행 차선, 4 = 오른쪽 비상차선(출구·긴급 전용) */
+export type LaneId = 0 | 1 | 2 | 3 | 4;
+export const LANES: DriveLane[] = [1, 2, 3];
+export const ALL_LANES: LaneId[] = [0, 1, 2, 3, 4];
+export const LEFT_SHOULDER: LaneId = 0;
+export const RIGHT_SHOULDER: LaneId = 4;

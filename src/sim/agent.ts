@@ -1,36 +1,79 @@
-import { CONFIG, type LaneId } from './config';
+import { CONFIG, type DriveLane, type LaneId } from './config';
+import { shoulderSegment } from './emergency';
 import type { Car } from './types';
 import type { World } from './world';
 
 const { idm, car: CAR, safety } = CONFIG;
 
-const clampLane = (n: number): LaneId => Math.min(3, Math.max(1, n)) as LaneId;
+const clampLane = (n: number): LaneId => Math.min(3, Math.max(0, n)) as LaneId;
 
 /** 기본 차선 규칙: 목적지까지 남은 거리가 멀수록 1차선 */
-export function laneForRemaining(remaining: number, isRealExit: boolean): LaneId {
+export function laneForRemaining(remaining: number, isRealExit: boolean): DriveLane {
   if (isRealExit && remaining < CONFIG.exitPrepDistance) return 3;
   if (remaining >= CONFIG.lane1MinRemaining) return 1;
   if (remaining >= CONFIG.lane2MinRemaining) return 2;
   return 3;
 }
 
-/** 거리 규칙 + 공사 구간 회피를 반영한 목표 차선 */
+/** 거리 규칙 + 공사 구간 회피(+ 비상차선 우회)를 반영한 목표 차선 */
 export function desiredLane(car: Car, world: World): LaneId {
   const remaining = car.destination - car.x;
   const isRealExit = car.exitIndex >= 0;
-  let lane = laneForRemaining(remaining, isRealExit);
+  const base = laneForRemaining(remaining, isRealExit);
+  let lane: LaneId = base;
   car.merging = false;
 
   const z = car.knownZone;
+
+  const seg = z ? shoulderSegment(z, world) : null;
+
+  // ---- 비상차선(0) 주행 중인 차 ----
+  if (car.lane === 0) {
+    // 비상차선이 닫혔거나 우회가 끝났으면 가능한 한 빨리 본선 복귀
+    if (!z || !seg) return 1;
+    car.merging = true;
+    // 2차선 공사: 개방 구간 끝(공사 끝 + 500m)에서 1차선으로 재합류, 이후 목적지별 차선 배정
+    if (z.lane === 2) return car.x >= seg.rejoin ? base : 0;
+    // 1차선 공사: 공사 구간이 끝나기 전에는 본선으로 나갈 수 없다
+    if (car.x <= z.end + CAR.length) return 0;
+    // 합류 버퍼 구간: 목적지가 2·3차선을 요구하는 차는 1차선을 거쳐 목적지 차선으로 재정렬
+    if (base >= 2) return base;
+    // 1차선이 목적지 차선인 차는 공사 끝 + 합류 버퍼(1km) 지점에서 1차선으로 재합류
+    return car.x >= seg.rejoin ? 1 : 0;
+  }
+
+  // ---- 2차선 공사 + 비상차선 개방: 한 차선씩 왼쪽으로 (1→비상차선, 2→1) ----
+  if (z && seg && z.lane === 2 && car.x < z.end && car.x >= seg.start) {
+    if (car.shiftZone !== z) {
+      // 개방 구간에 들어선 시점의 차선으로 이동 계획을 한 번만 세운다 (이미 이동한 차가 또 이동하지 않도록).
+      // 3차선 차는 그대로. 출구가 공사 구간 끝에서 1km 이내인 2차선 차는
+      // 왼쪽으로 갔다가 되돌아오지 않도록 공사 구간 전에 미리 3차선으로 비켜난다.
+      const nearExit =
+        isRealExit && car.destination - z.end <= CONFIG.construction.exitLane3Distance;
+      car.shiftZone = z;
+      car.shiftPlan = car.lane === 1 ? 0 : car.lane === 2 ? (nearExit ? 3 : 1) : car.lane;
+    }
+    car.merging = car.lane !== car.shiftPlan;
+    return car.shiftPlan;
+  }
+
   const lookahead = world.v2vEnabled
     ? CONFIG.construction.v2vLookahead
     : CONFIG.construction.sightDistance;
 
   if (z && car.x < z.end && z.start - car.x < lookahead) {
     if (lane === z.lane) {
-      if (z.lane === 1 || z.lane === 3) lane = 2;
-      else if (car.lane !== 2) lane = car.lane; // 이미 옆 차선이면 유지
-      else lane = isRealExit && remaining < 600 ? 3 : 1; // 출구가 가까우면 오른쪽으로
+      if (z.lane === 1 && seg) {
+        // 1차선 공사: 비상차선 진입 구간부터 왼쪽 비상차선으로 우회, 그 전에는 1차선 유지
+        lane = car.x >= seg.start ? 0 : 1;
+      } else if (z.lane === 1 || z.lane === 3) {
+        // 3차선 공사는 항상 2차선으로 합류 (오른쪽 비상차선은 우회로가 아님)
+        lane = 2;
+      } else if (car.lane !== 2) lane = car.lane; // 이미 옆 차선이면 유지
+      // 비상차선 없이 2차선 공사: 출구가 공사 끝에서 1km 이내면 미리 3차선, 아니면 1차선으로
+      else
+        lane =
+          isRealExit && car.destination - z.end <= CONFIG.construction.exitLane3Distance ? 3 : 1;
     }
     // 공사 차선을 가로질러야 한다면 구간을 지날 때까지 현재 차선 유지
     const crosses =
@@ -43,6 +86,14 @@ export function desiredLane(car: Car, world: World): LaneId {
 
 /** V2V로 받은 주변 차 정보로 목표 차선에 끼어들 틈이 있는지 판단 */
 export function isLaneChangeSafe(car: Car, lane: LaneId, world: World): boolean {
+  // 오른쪽 비상차선은 출구·긴급 전용: 일반 차량은 진입 불가
+  if (lane === 4) return false;
+  // 왼쪽 비상차선은 우회가 열려 있고 진입 구간 안일 때만 진입 가능
+  if (lane === 0 && car.lane !== 0) {
+    const seg = shoulderSegment(world.zone, world);
+    if (!seg || car.x < seg.start || car.x > seg.rejoin) return false;
+  }
+
   const net = world.net;
   const leader = net.leaderIn(lane, car.x, car.id);
   const follower = net.followerIn(lane, car.x, car.id);
@@ -113,10 +164,13 @@ export function computeAccel(car: Car, world: World): number {
   }
 
   const zone = world.zone;
+  const seg = zone ? shoulderSegment(zone, world) : null;
   if (zone) {
-    // 공사 구간 주변 감속
+    // 공사 구간 주변 감속 (비상차선은 별도 제한 속도, 기본은 제한 없음)
     if (car.x > zone.start - 60 && car.x < zone.end) {
-      v0 = Math.min(v0, CONFIG.construction.speedLimit);
+      const limit =
+        car.lane === 0 ? CONFIG.emergencyLane.speedLimit : CONFIG.construction.speedLimit;
+      if (limit !== null) v0 = Math.min(v0, limit);
     }
     // 공사 차선에 있으면 구간 시작점이 정지 장애물 (차량 센서로 항상 감지)
     if (car.lane === zone.lane && car.x < zone.start) {
@@ -128,10 +182,21 @@ export function computeAccel(car: Car, world: World): number {
     }
   }
 
+  // 비상차선은 합류 구간 끝에서 끝난다 (끝 지점이 정지 장애물)
+  if (car.lane === 0 && seg) {
+    const g = Math.max(seg.end - car.x - 1, 0.1);
+    if (g < gap) {
+      gap = g;
+      leadV = 0;
+    }
+  }
+
   // 차선 변경을 원하지만 막혀 있고 강제 지점이 가까우면 감속해서 뒤로 들어갈 틈을 만든다
   if (car.intentLane !== null) {
-    const forcedAt =
-      car.merging && zone ? zone.start : car.exitIndex >= 0 ? car.destination : Infinity;
+    let forcedAt = Infinity;
+    if (car.lane === 0) forcedAt = seg ? seg.end : car.x;
+    else if (car.merging && zone) forcedAt = zone.start;
+    else if (car.exitIndex >= 0) forcedAt = car.destination;
     if (forcedAt - car.x < CONFIG.urgencyDistance) v0 *= 0.6;
   }
 

@@ -10,7 +10,8 @@ export function StatsPanel({ stats }: { stats: SimStats }) {
     ['처리량', `${stats.throughputPerMin.toFixed(0)} 대/분`],
     ['도착', `${stats.exited}대`],
     ['출구 놓침', `${stats.missed}회`],
-    ['공사 회피 합류 중', `${stats.merging}대`],
+    ['공사 회피 합류/우회 중', `${stats.merging}대`],
+    ['비상차선 주행', `${stats.onShoulder}대`],
     ['양보 중', `${stats.yielding}대`],
   ];
   return (
@@ -37,7 +38,10 @@ export function Legend() {
         <i style={{ background: CONFIG.through.color }} /> 통과
       </span>
       <span>
-        <i className="outline" /> 공사 회피 합류
+        <i className="outline" /> 공사 회피 합류/우회
+      </span>
+      <span>
+        <i className="closed" /> 비상차선 폐쇄
       </span>
       <span>
         <i style={{ background: '#ffd400' }} /> 깜빡이(V2V 공유)

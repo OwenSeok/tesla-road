@@ -1,20 +1,26 @@
-import type { LaneId } from '../sim/config';
+import { CONFIG, type DriveLane } from '../sim/config';
 
 interface Props {
   paused: boolean;
   speed: number;
   autoRate: number;
   zoneActive: boolean;
-  zoneLane: LaneId;
+  zoneLane: DriveLane;
+  zoneStart: number;
   v2v: boolean;
+  emergency: boolean;
+  emergencyLane2: boolean;
   showLinks: boolean;
   onSpawn: (n: number) => void;
   onTogglePause: () => void;
   onSpeed: (v: number) => void;
   onAutoRate: (v: number) => void;
   onToggleZone: () => void;
-  onZoneLane: (lane: LaneId) => void;
+  onZoneLane: (lane: DriveLane) => void;
+  onZoneStart: (start: number) => void;
   onToggleV2V: () => void;
+  onToggleEmergency: () => void;
+  onToggleEmergencyLane2: () => void;
   onToggleLinks: () => void;
   onReset: () => void;
 }
@@ -66,7 +72,7 @@ export function Controls(p: Props) {
       <section>
         <h3>도로 공사</h3>
         <div className="row segmented">
-          {([1, 2, 3] as LaneId[]).map((l) => (
+          {([1, 2, 3] as DriveLane[]).map((l) => (
             <button
               key={l}
               className={p.zoneLane === l ? 'active' : ''}
@@ -76,6 +82,17 @@ export function Controls(p: Props) {
             </button>
           ))}
         </div>
+        <label className="slider">
+          공사 위치 <b>{p.zoneStart}m</b> ~ {p.zoneStart + CONFIG.construction.length}m
+          <input
+            type="range"
+            min={CONFIG.construction.minStart}
+            max={CONFIG.construction.maxStart}
+            step={CONFIG.construction.startStep}
+            value={p.zoneStart}
+            onChange={(e) => p.onZoneStart(Number(e.target.value))}
+          />
+        </label>
         <div className="row">
           <button className={p.zoneActive ? 'danger' : 'warn'} onClick={p.onToggleZone}>
             {p.zoneActive ? '🚧 공사 해제' : '🚧 공사 시작'}
@@ -92,6 +109,15 @@ export function Controls(p: Props) {
         <label className="check">
           <input type="checkbox" checked={p.showLinks} onChange={p.onToggleLinks} />
           V2V 링크 표시
+        </label>
+        <h3>비상차선</h3>
+        <label className="check">
+          <input type="checkbox" checked={p.emergency} onChange={p.onToggleEmergency} />
+          1차선 공사 시 비상차선 우회 (끄면 2차선으로 합류)
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={p.emergencyLane2} onChange={p.onToggleEmergencyLane2} />
+          2차선 공사 시 비상차선 개방 (1차선→비상차선, 2차선→1차선)
         </label>
       </section>
     </div>

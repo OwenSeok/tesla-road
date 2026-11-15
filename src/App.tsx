@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { World } from './sim/world';
-import type { LaneId } from './sim/config';
+import type { DriveLane } from './sim/config';
 import type { Car, SimStats } from './sim/types';
 import { SimCanvas } from './components/SimCanvas';
 import { Controls } from './components/Controls';
@@ -19,8 +19,11 @@ export default function App() {
   const [speed, setSpeed] = useState(1);
   const [autoRate, setAutoRate] = useState(world.autoSpawnRate);
   const [zoneActive, setZoneActive] = useState(false);
-  const [zoneLane, setZoneLane] = useState<LaneId>(world.zoneLane);
+  const [zoneLane, setZoneLane] = useState<DriveLane>(world.zoneLane);
+  const [zoneStart, setZoneStart] = useState(world.zoneStart);
   const [v2v, setV2V] = useState(true);
+  const [emergency, setEmergency] = useState(world.emergencyDiversion);
+  const [emergencyLane2, setEmergencyLane2] = useState(world.laneTwoShoulder);
   const [showLinks, setShowLinks] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [stats, setStats] = useState<SimStats>(() => world.stats());
@@ -84,7 +87,10 @@ export default function App() {
           autoRate={autoRate}
           zoneActive={zoneActive}
           zoneLane={zoneLane}
+          zoneStart={zoneStart}
           v2v={v2v}
+          emergency={emergency}
+          emergencyLane2={emergencyLane2}
           showLinks={showLinks}
           onSpawn={(n) => world.spawn(n)}
           onTogglePause={() => setPaused((p) => !p)}
@@ -98,9 +104,21 @@ export default function App() {
             world.setZoneLane(l);
             setZoneLane(l);
           }}
+          onZoneStart={(s) => {
+            world.setZoneStart(s);
+            setZoneStart(s);
+          }}
           onToggleV2V={() => {
             world.setV2V(!v2v);
             setV2V(!v2v);
+          }}
+          onToggleEmergency={() => {
+            world.setEmergencyDiversion(!emergency);
+            setEmergency(!emergency);
+          }}
+          onToggleEmergencyLane2={() => {
+            world.setLaneTwoShoulder(!emergencyLane2);
+            setEmergencyLane2(!emergencyLane2);
           }}
           onToggleLinks={() => setShowLinks((s) => !s)}
           onReset={() => {
