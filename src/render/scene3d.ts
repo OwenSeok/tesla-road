@@ -1,12 +1,13 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CONFIG } from '../sim/config';
 import { shoulderSegment } from '../sim/emergency';
 import type { Car } from '../sim/types';
 import type { World } from '../sim/world';
 import { carAssets, loadCarAssets } from './carAssets';
 import { createCarModel, type CarModel } from './carModel';
-import { FROM, TO, bend, buildTerrain, curve, heading, random } from './terrain';
+import { asphaltMaterial, groundMaterial } from './groundMaterial';
+import { SKIES, SkyDome, type Sky } from './skyDome';
+import { FROM, TO, bend, buildTerrain, curve, heading } from './terrain';
 
 /**
  * 3D 주행 화면. 도로 위치 x(m)는 장면의 -z 방향에 그대로 놓는다.
@@ -15,7 +16,6 @@ import { FROM, TO, bend, buildTerrain, curve, heading, random } from './terrain'
 
 const LANE_X = [-3.3, 0, 3.6, 7.2, 10.5];
 const EDGES = [-4.8, -1.8, 1.8, 5.4, 9.0, 12.0];
-const HAZE = 0xb9d3ea;
 
 export function lateral(laneY: number): number {
   const v = Math.min(4, Math.max(0, laneY));
@@ -50,15 +50,6 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
   return t;
 }
 
-function skyTexture(stops: [number, string][]): THREE.CanvasTexture {
-  return canvasTexture(4, 256, (c) => {
-    const sky = c.createLinearGradient(0, 0, 0, 256);
-    for (const [at, color] of stops) sky.addColorStop(at, color);
-    c.fillStyle = sky;
-    c.fillRect(0, 0, 4, 256);
-  });
-}
-
 /** 출구 램프 중심선: 램프 시작(출구 20m 전)부터의 거리 → 가로 위치 */
 export const rampX = (along: number): number => EDGES[5] - 2 + (along * along) / 620;
 
@@ -73,7 +64,7 @@ function exitSign(text: string): THREE.Mesh {
     c.font = 'bold 44px system-ui, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.fillText(text, 128, 50);
+    c.fillText(text, 128, 50, 226);
   });
   return new THREE.Mesh(new THREE.PlaneGeometry(6.4, 2.4), new THREE.MeshBasicMaterial({ map }));
 }
@@ -89,24 +80,17 @@ function disposeTree(root: THREE.Object3D): void {
   });
 }
 
-export type Sky = 'day' | 'dusk' | 'night';
-
-const SKIES = {
-  day: { fog: HAZE, near: 170, far: 720, env: 0.45, fill: 1.1, sun: 0xfff3e0, sunPower: 2.2, beam: 0 },
-  dusk: { fog: 0xd98a62, near: 150, far: 760, env: 0.3, fill: 0.7, sun: 0xff9a55, sunPower: 1.7, beam: 70 },
-  night: { fog: 0x2a3048, near: 90, far: 620, env: 0.12, fill: 0.35, sun: 0x8fa8e0, sunPower: 0.35, beam: 150 },
-};
+export type { Sky };
 
 export class DriveScene {
   private renderer = new THREE.WebGLRenderer({ antialias: true });
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(48, 1, 0.5, 1400);
   private sun = new THREE.DirectionalLight(0xfff3e0, 2.2);
-  private sky = new THREE.HemisphereLight(0xcfe3ff, 0x8a6f55, 1.1);
+  private sky = new THREE.HemisphereLight(0xcfe3ff, 0x8a6f55, 0.25);
   private headlight = new THREE.SpotLight(0xffdca0, 0, 130, 0.42, 1, 1.2);
-  private duskTexture = skyTexture([[0, '#46598f'], [0.12, '#a97c93'], [0.21, '#f08a4a'], [0.28, '#ffb25a'], [0.4, '#d98a62']]);
-  private dayTexture = skyTexture([[0, '#2f6fbe'], [0.38, '#8fbbe6'], [0.55, '#cfe0f0']]);
-  private nightTexture = skyTexture([[0, '#050a18'], [0.35, '#12203c'], [0.5, '#3a4260'], [0.58, '#5b4a55']]);
+  private dome: SkyDome;
+  private sunOffset = new THREE.Vector3();
   private night = false;
   private chevrons = new THREE.Group();
   private road = new THREE.Group();
@@ -129,17 +113,18 @@ export class DriveScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     container.appendChild(this.renderer.domElement);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.dome = new SkyDome(this.renderer);
+    this.scene.add(this.dome.mesh);
     this.scene.add(this.sky, this.headlight, this.headlight.target);
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const s = this.sun.shadow.camera;
-    s.left = s.bottom = -60;
-    s.right = s.top = 60;
-    s.far = 220;
+    s.left = s.bottom = -75;
+    s.right = s.top = 75;
+    s.far = 320;
+    this.sun.shadow.normalBias = 0.12;
+    this.sun.shadow.bias = -0.0004;
     this.scene.add(this.sun, this.sun.target, this.road, this.dynamic);
 
     this.buildRoad();
@@ -173,12 +158,14 @@ export class DriveScene {
   setSky(sky: Sky): void {
     const k = SKIES[sky];
     this.night = sky !== 'day'; // 노을부터 등화를 켠다
-    this.scene.background = { day: this.dayTexture, dusk: this.duskTexture, night: this.nightTexture }[sky];
-    this.scene.fog = new THREE.Fog(k.fog, k.near, k.far);
+    this.scene.environment = this.dome.set(sky);
     this.scene.environmentIntensity = k.env;
-    this.sky.intensity = k.fill;
-    this.sun.color.set(k.sun);
-    this.sun.intensity = k.sunPower;
+    this.scene.fog = new THREE.FogExp2(k.horizon, k.fogDensity);
+    // 하늘 지평선과 같은 밝기라야 먼 산이 자연스럽게 묻힌다
+    this.scene.fog.color.multiplyScalar(k.gain * 0.82);
+    this.sunOffset.set(...k.sun).normalize().multiplyScalar(130);
+    this.sun.color.set(k.light);
+    this.sun.intensity = k.power;
     this.headlight.intensity = k.beam;
   }
 
@@ -204,27 +191,33 @@ export class DriveScene {
   }
 
   private buildRoad(): void {
-    const rand = random(5);
-    const grain = canvasTexture(128, 128, (c) => {
-      c.fillStyle = '#9a9a9a';
-      c.fillRect(0, 0, 128, 128);
-      for (let i = 0; i < 2600; i++) {
-        const v = 100 + Math.floor(rand() * 110);
-        c.fillStyle = `rgb(${v},${v},${v})`;
-        c.fillRect(rand() * 128, rand() * 128, 1.5, 1.5);
-      }
-    });
-    grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
-    grain.anisotropy = 8;
-    const asphalt = std(0x8a9099, { map: grain });
-    const shoulder = std(0x767a80);
+    const asphalt = asphaltMaterial(1.05);
+    const shoulder = asphaltMaterial(1.35);
     const paint = std(0xf2f3f5, { roughness: 0.6 });
-    this.road.add(plane(FROM, TO, -6.4, 13.6, -0.05, std(0x8f7a5e)));
+    this.road.add(plane(FROM, TO, -6.4, 13.6, -0.05, groundMaterial(1)));
     this.road.add(plane(FROM, TO, EDGES[1], EDGES[4], 0, asphalt));
     this.road.add(plane(FROM, TO, EDGES[0], EDGES[1], 0, shoulder));
     this.road.add(plane(FROM, TO, EDGES[4], EDGES[5], 0, shoulder));
     this.road.add(plane(FROM, TO, EDGES[1] - 0.18, EDGES[1] + 0.02, 0.012, std(0xf2b51d, { roughness: 0.6 })));
     this.road.add(plane(FROM, TO, EDGES[4] - 0.1, EDGES[4] + 0.1, 0.012, paint));
+
+    // 바퀴가 자주 지나 어두워진 자국
+    const wear = canvasTexture(64, 4, (c) => {
+      const g = c.createLinearGradient(0, 0, 64, 0);
+      g.addColorStop(0, 'rgba(18,18,20,0)');
+      g.addColorStop(0.5, 'rgba(18,18,20,0.3)');
+      g.addColorStop(1, 'rgba(18,18,20,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, 64, 4);
+    });
+    wear.wrapS = wear.wrapT = THREE.RepeatWrapping;
+    wear.repeat.x = 6 / 1.1; // plane()의 무늬는 6m 단위
+    const worn = new THREE.MeshBasicMaterial({ map: wear, transparent: true, depthWrite: false });
+    for (const lane of [1, 2, 3]) {
+      for (const dx of [-0.85, 0.85]) {
+        this.road.add(plane(FROM, TO, LANE_X[lane] + dx - 0.55, LANE_X[lane] + dx + 0.55, 0.006, worn));
+      }
+    }
 
     // 점선 차선과 폐쇄 비상차선 빗금
     const dashes = Math.floor((TO - FROM) / 12);
@@ -277,6 +270,8 @@ export class DriveScene {
         const d = exit.x - 20 + along;
         pr.setXYZ(i, pr.getX(i) + rampX(along), 0.03, -d);
       }
+      const uv = ramp.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (4.4 / 6), uv.getY(i) * 15);
       this.road.add(new THREE.Mesh(bend(ramp), asphalt));
       for (const [ahead, label] of [
         [-150, `출구 ${exit.name} 150m`],
@@ -471,8 +466,9 @@ export class DriveScene {
       );
       const ahead = d + 14 * Math.cos(this.yaw);
       this.camera.lookAt(curve(ahead) + this.camX, 1, -ahead);
-      this.sun.position.set(curve(d) + this.camX - 35, 55, -d + 25);
-      this.sun.target.position.set(curve(d) + this.camX, 0, -d - 20);
+      this.sun.target.position.set(curve(d + 30) + this.camX, 0, -d - 30);
+      this.sun.position.copy(this.sun.target.position).add(this.sunOffset);
+      this.dome.mesh.position.copy(this.camera.position);
       this.headlight.position.set(curve(d + 2) + x, 1.6, -d - 2);
       this.headlight.target.position.set(curve(d + 45) + x, 0, -d - 45);
     }
@@ -483,9 +479,7 @@ export class DriveScene {
     for (const model of this.cars.values()) model.dispose();
     disposeTree(this.road);
     disposeTree(this.dynamic);
-    this.dayTexture.dispose();
-    this.duskTexture.dispose();
-    this.nightTexture.dispose();
+    this.dome.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

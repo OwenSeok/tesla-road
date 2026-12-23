@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../sim/config';
+import { groundMaterial } from './groundMaterial';
+import { plant, plantKinds, type Spot } from './plants';
 
 /**
  * 산길 지형. 시뮬레이션의 도로는 1차원(x)이므로, 화면에서만 도로를 구불구불하게 휘어 그린다.
@@ -81,129 +83,140 @@ const VALLEY: [number, number][] = [
   [-290, 46],
 ];
 
-const ROCK = [0x8a6a4e, 0xa8825c, 0xbf9c74, 0x9a7654];
-const SCRUB = [0x8a8a52, 0x6f7d45, 0x9a915f];
+interface Side {
+  profile: [number, number][];
+  seed: number;
+  /** 출구 옆을 깎는지 */
+  cut: boolean;
+  /** 도로에서 멀어지는 방향 */
+  out: 1 | -1;
+}
+const RIGHT: Side = { profile: CLIFF, seed: 3, cut: true, out: 1 };
+const LEFT: Side = { profile: VALLEY, seed: 8, cut: false, out: -1 };
+
+const smooth = (from: number, to: number, v: number): number => {
+  const t = Math.min(1, Math.max(0, (v - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+};
+
+/** 단면 점들을 부드럽게 잇는 곡선 */
+function section(p: [number, number][], u: number): [number, number] {
+  const i = Math.min(p.length - 2, Math.floor(u));
+  const f = u - i;
+  const at = (k: number) => p[Math.min(p.length - 1, Math.max(0, k))];
+  const spline = (c: 0 | 1) => {
+    const [q0, q1, q2, q3] = [at(i - 1)[c], at(i)[c], at(i + 1)[c], at(i + 2)[c]];
+    return q1 + 0.5 * f * (q2 - q0 + f * (2 * q0 - 5 * q1 + 4 * q2 - q3 + f * (3 * (q1 - q2) + q3 - q0)));
+  };
+  return [spline(0), spline(1)];
+}
 
 /**
  * 비탈 표면의 한 점. u는 단면 점 번호 사이의 연속값이라
- * 지형 삼각형과 그 위의 덤불·바위가 같은 표면을 쓴다.
+ * 지형과 그 위의 식물, 바위가 같은 표면을 쓴다.
  */
-function surface(
-  profile: [number, number][],
-  seed: number,
-  cut: boolean,
-  d: number,
-  u: number,
-): [number, number, number] {
-  const i = Math.min(profile.length - 2, Math.floor(u));
-  const f = u - i;
-  const x = profile[i][0] + (profile[i + 1][0] - profile[i][0]) * f;
-  const y = profile[i][1] + (profile[i + 1][1] - profile[i][1]) * f;
-  const rough = Math.min(1, Math.max(0, u - 1)); // 도로 바로 옆은 평평하게
-  const k = cut && u >= 1 ? exitCut(d) : 1;
-  const big = noise(d * 0.03 + seed, u * 1.4) - 0.5;
-  const mid = noise(d * 0.11, u * 4 + seed) - 0.5;
-  const px = x + rough * (big * 8 + mid * 3);
-  const py = y * k + rough * k * (big * 9 + mid * 3.5) * (u > 6 ? 1.8 : 1);
-  return [px + curve(d), py, -d];
+function surface(side: Side, d: number, u: number): THREE.Vector3 {
+  const { profile, seed, cut, out } = side;
+  const [x, y] = section(profile, u);
+  const s = Math.abs(x - profile[0][0]) + Math.abs(y) * 0.8; // 도로 가장자리부터 비탈을 따라 잰 거리
+  const rough = smooth(2.5, 16, s);
+  const big = noise(d * 0.017 + seed, s * 0.022) - 0.5;
+  const mid = noise(d * 0.055 + seed * 2, s * 0.07) - 0.5;
+  const small = noise(d * 0.17, s * 0.2 + seed) - 0.5;
+  const tiny = noise(d * 0.5 + seed, s * 0.55) - 0.5;
+  const ridge = 0.5 - Math.abs(noise(d * 0.035 + seed * 5, s * 0.03) - 0.5) * 2;
+  const far = 1 + smooth(60, 200, s) * 1.6;
+  const push = rough * (big * 11 + ridge * 5 + mid * 5 + small * 2 + tiny * 0.8);
+  const lift = rough * far * (big * 12 + ridge * 7 + mid * 5 + small * 1.7 + tiny * 0.6);
+  const k = cut ? exitCut(d) : 1;
+  // 도로 쪽으로는 많이 튀어나오지 않게 한다
+  const px = x + out * Math.max(-1.5, push * k);
+  const py = -0.12 + (y + 0.12 + lift) * k;
+  return new THREE.Vector3(px + curve(d), py, -d);
 }
 
-/** 단면을 도로를 따라 이어 붙여 만든 각진 바위 지형 */
-function slopeMesh(profile: [number, number][], seed: number, cut: boolean): THREE.Mesh {
-  const step = 4;
-  const split = 3;
+function slopeMesh(side: Side): THREE.Mesh {
+  const step = 2.5;
+  const split = 7;
   const rows = Math.ceil((TO - FROM) / step);
-  const columns = (profile.length - 1) * split;
-  // 오른쪽 비탈과 왼쪽 계곡은 가로 방향이 반대라 면 방향도 뒤집는다
-  const rightSide = profile[1][0] > profile[0][0];
-
+  const columns = (side.profile.length - 1) * split;
   const positions: number[] = [];
-  const colors: number[] = [];
-  const color = new THREE.Color();
-  const rock = ROCK.map((c) => new THREE.Color(c));
-  const scrub = SCRUB.map((c) => new THREE.Color(c));
-  const rand = random(seed + 11);
+  const index: number[] = [];
+  for (let r = 0; r <= rows; r++) {
+    for (let c = 0; c <= columns; c++) positions.push(...surface(side, FROM + r * step, c / split).toArray());
+  }
+  const w = columns + 1;
   for (let r = 0; r < rows; r++) {
-    const d0 = FROM + r * step;
     for (let c = 0; c < columns; c++) {
-      const a = surface(profile, seed, cut, d0, c / split);
-      const b = surface(profile, seed, cut, d0, (c + 1) / split);
-      const e = surface(profile, seed, cut, d0 + step, c / split);
-      const f = surface(profile, seed, cut, d0 + step, (c + 1) / split);
-      const tris = rightSide ? [a, b, e, b, f, e] : [a, e, b, b, e, f];
-      // 색은 넓은 노이즈로 섞어 띠 무늬가 생기지 않게 한다
-      const tone = noise(d0 * 0.05 + seed, c * 0.35);
-      const green = noise(d0 * 0.018 + seed * 3, c * 0.22);
-      const from = Math.floor(tone * 3);
-      color.copy(rock[from]).lerp(rock[from + 1], tone * 3 - from);
-      const cover = c < split ? 1 : Math.min(1, Math.max(0, (green - 0.45) * 4));
-      color.lerp(scrub[Math.floor(rand() * scrub.length)], cover);
-      for (let t = 0; t < 6; t += 3) {
-        const shade = 0.93 + rand() * 0.14;
-        for (let v = 0; v < 3; v++) {
-          positions.push(...tris[t + v]);
-          colors.push(color.r * shade, color.g * shade, color.b * shade);
-        }
-      }
+      const i = r * w + c;
+      if (side.out > 0) index.push(i, i + 1, i + w, i + 1, i + w + 1, i + w);
+      else index.push(i, i + w, i + 1, i + 1, i + w, i + w + 1);
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  g.setIndex(index);
   g.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    g,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }),
-  );
+  const mesh = new THREE.Mesh(g, groundMaterial());
   mesh.receiveShadow = true;
   return mesh;
 }
 
-/** 비탈에 흩어진 덤불과 바위 */
-function scatter(
-  profile: [number, number][],
-  surfaceSeed: number,
-  cut: boolean,
+/** 심을 자리를 고른다. flat = 허용하는 최소 평평함 (1 = 완전한 평지) */
+function spots(
+  side: Side,
   count: number,
-  geometry: THREE.BufferGeometry,
-  palette: number[],
+  range: [number, number],
   size: [number, number],
-  squash: number,
+  flat: number,
   seed: number,
-): THREE.InstancedMesh {
-  const mesh = new THREE.InstancedMesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true }),
-    count,
-  );
+): Spot[] {
   const rand = random(seed);
-  const o = new THREE.Object3D();
-  const color = new THREE.Color();
-  for (let i = 0; i < count; i++) {
+  const list: Spot[] = [];
+  for (let tries = 0; list.length < count && tries < count * 6; tries++) {
     const d = FROM + rand() * (TO - FROM);
-    const u = 1.1 + rand() ** 1.6 * (profile.length - 3);
-    const [x, y, z] = surface(profile, surfaceSeed, cut, d, u);
-    const s = size[0] + rand() ** 3 * (size[1] - size[0]);
-    o.position.set(x, y + s * squash * 0.2, z);
-    o.rotation.set(rand(), rand() * 6, rand());
-    o.scale.set(s, s * squash, s);
-    o.updateMatrix();
-    mesh.setMatrixAt(i, o.matrix);
-    mesh.setColorAt(i, color.set(palette[Math.floor(rand() * palette.length)]));
+    const u = range[0] + rand() * (range[1] - range[0]);
+    // 식물은 고르게 퍼지지 않고 무리를 짓는다
+    if (noise(d * 0.028 + seed, u * 1.3) < 0.28 + rand() * 0.45) continue;
+    const position = surface(side, d, u);
+    if (side.cut && exitCut(d) < 1 && position.x - curve(d) < 34) continue; // 출구 램프 자리
+    const along = surface(side, d + 1.5, u).sub(position);
+    const across = surface(side, d, u + 0.08).sub(position);
+    if (Math.abs(across.cross(along).normalize().y) < flat) continue;
+    list.push({ d, position, scale: size[0] + rand() ** 2 * (size[1] - size[0]), tint: rand() });
   }
-  mesh.castShadow = true;
-  return mesh;
+  return list;
+}
+
+function boulders(side: Side, count: number, seed: number): THREE.Group {
+  const rock = new THREE.IcosahedronGeometry(0.5, 3);
+  const p = rock.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+    const k = 0.62 + noise(x * 3 + 9, y * 3 + z * 2.3 + 4) * 0.6 + noise(x * 8 + 3, z * 8 + y * 5) * 0.16;
+    p.setXYZ(i, x * k, y * k * 0.72 + 0.08, z * k);
+  }
+  rock.computeVertexNormals();
+  return plant(
+    [{ geometry: rock, material: groundMaterial(0.25) }],
+    spots(side, count, [1, side.profile.length - 2.5], [0.5, 3.6], 0.3, seed),
+    seed,
+    true,
+  );
 }
 
 export function buildTerrain(): THREE.Group {
   const group = new THREE.Group();
-  const bush = new THREE.IcosahedronGeometry(1, 1);
+  const { oak, pine, bush, grass } = plantKinds();
   group.add(
-    slopeMesh(CLIFF, 3, true),
-    slopeMesh(VALLEY, 8, false),
-    scatter(CLIFF, 3, true, 2600, bush, SCRUB, [0.35, 1.5], 0.7, 21),
-    scatter(VALLEY, 8, false, 2000, bush.clone(), [0x6d7a42, 0x87864e, 0x5c6b3a], [0.45, 2], 0.75, 33),
-    scatter(CLIFF, 3, true, 700, new THREE.DodecahedronGeometry(1, 0), ROCK, [0.4, 2], 0.7, 57),
+    slopeMesh(RIGHT),
+    slopeMesh(LEFT),
+    plant(oak, [...spots(RIGHT, 420, [3.4, 8], [4, 10], 0.5, 21), ...spots(LEFT, 1000, [1.8, 8], [5, 12], 0.6, 33)], 1, true),
+    plant(pine, [...spots(RIGHT, 420, [3.6, 8], [7, 17], 0.45, 44), ...spots(LEFT, 800, [2.2, 8], [7, 17], 0.55, 45)], 2, true),
+    plant(bush, [...spots(RIGHT, 2600, [1, 7], [0.6, 2.6], 0.22, 51), ...spots(LEFT, 2400, [0.9, 7], [0.8, 3], 0.4, 52)], 3, true),
+    plant(grass, [...spots(RIGHT, 4200, [0.25, 3], [0.4, 1.1], 0.4, 61), ...spots(LEFT, 5200, [0.15, 3], [0.4, 1.2], 0.45, 62)], 4, false),
+    boulders(RIGHT, 520, 71),
+    boulders(LEFT, 300, 72),
   );
   return group;
 }
