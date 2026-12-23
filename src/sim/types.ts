@@ -47,6 +47,14 @@ export interface Car {
   merging: boolean;
   /** 다른 차의 합류를 위해 양보 중 */
   yielding: boolean;
+  /** 짝지은 합류를 위해 맞추는 가속도 상한 (없으면 Infinity) */
+  coopAccel: number;
+  /** 지금 앞차와 두는 시간 간격 (s) */
+  headway: number;
+  leaderId: number | null;
+  /** 붐빌 때 나눠 타기로 한 차선 (0 = 기본 차선)과 다음 판단 시각 */
+  spread: LaneId;
+  spreadUntil: number;
   spawnTime: number;
 }
 

@@ -1,5 +1,8 @@
 import { CONFIG, type DriveLane, type LaneId } from './config';
 import { shoulderSegment } from './emergency';
+import { spreadLane } from './spread';
+import { idmAccel } from './idm';
+import { updateHeadway } from './merge';
 import { inHurry, leavingLane, startLaneChange } from './laneChange';
 import type { Car } from './types';
 import type { World } from './world';
@@ -61,6 +64,10 @@ export function desiredLane(car: Car, world: World): LaneId {
   const lookahead = world.v2vEnabled
     ? CONFIG.construction.v2vLookahead
     : CONFIG.construction.sightDistance;
+
+  // 붐비면 V2V로 오른쪽 빈 차선에 나눠 탄다 (1차선이 막혔으면 2차선부터 센다)
+  const bypass = z && z.lane === 1 && !seg && lane === 1 && car.x < z.end && z.start - car.x < lookahead;
+  lane = spreadLane(car, bypass ? 2 : lane, world);
 
   if (z && car.x < z.end && z.start - car.x < lookahead) {
     if (lane === z.lane) {
@@ -146,21 +153,12 @@ export function decideLane(car: Car, world: World): void {
   }
 }
 
-function idmAccel(v: number, v0: number, gap: number, leadV: number): number {
-  const sStar =
-    idm.s0 + Math.max(0, v * idm.T + (v * (v - leadV)) / (2 * Math.sqrt(idm.a * idm.b)));
-  const freeTerm = Math.pow(v / Math.max(v0, 0.1), idm.delta);
-  const interaction = gap === Infinity ? 0 : Math.pow(sStar / Math.max(gap, 0.1), 2);
-  return idm.a * (1 - freeTerm - interaction);
-}
-
 /** 종방향 가속도: IDM + 공사 구간 장애물 + V2V 협력 양보 */
-export function computeAccel(car: Car, world: World): number {
+export function computeAccel(car: Car, world: World, dt: number): number {
   const net = world.net;
   let v0 = car.v0;
   let gap = Infinity;
   let leadV = car.v0;
-  car.yielding = false;
 
   const leader = net.leaderIn(car.lane, car.x + 0.001, car.id);
   if (leader) {
@@ -174,6 +172,8 @@ export function computeAccel(car: Car, world: World): number {
     gap = oldLeader.x - car.x - CAR.length;
     leadV = oldLeader.v;
   }
+
+  updateHeadway(car, leader?.id ?? null, gap, world.v2vEnabled, dt);
 
   const zone = world.zone;
   const seg = zone ? shoulderSegment(zone, world) : null;
@@ -212,22 +212,6 @@ export function computeAccel(car: Car, world: World): number {
     if (forcedAt - car.x < CONFIG.urgencyDistance) v0 *= 0.6;
   }
 
-  // V2V 협력: 내 차선으로 들어오려는 앞쪽 옆 차를 리더로 간주해 공간을 열어준다
-  if (world.v2vEnabled) {
-    for (const m of net.intentsInto(car.lane)) {
-      if (m.id === car.id) continue;
-      const ahead = m.x - car.x;
-      if (ahead > CAR.length * 0.5 && ahead < CONFIG.v2v.yieldRange) {
-        const g = Math.max(ahead - CAR.length, 0.5);
-        if (g < gap) {
-          gap = g;
-          leadV = m.v;
-          car.yielding = true;
-        }
-      }
-    }
-  }
-
-  const acc = idmAccel(car.v, v0, gap, leadV);
+  const acc = Math.min(car.coopAccel, idmAccel(car.v, v0, gap, leadV, car.headway));
   return Math.max(-idm.maxBrake, Math.min(idm.a, acc));
 }

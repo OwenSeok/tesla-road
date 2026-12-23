@@ -2,6 +2,7 @@ import { ALL_LANES, CONFIG, type DriveLane } from './config';
 import { computeAccel, decideLane, laneForRemaining } from './agent';
 import type { BroadcastEvent, Car, ConstructionZone, SimStats } from './types';
 import { leavingLane, stepLaneChange } from './laneChange';
+import { planMerges } from './merge';
 import { V2VNetwork } from './v2v';
 
 interface SpawnSpec {
@@ -136,7 +137,8 @@ export class World {
     this.net.publish(this.cars);
 
     // 4) 종방향 제어
-    for (const c of this.cars) c.a = computeAccel(c, this);
+    planMerges(this);
+    for (const c of this.cars) c.a = computeAccel(c, this, dt);
 
     // 5) 적분
     for (const c of this.cars) {
@@ -280,6 +282,11 @@ export class World {
         shiftPlan: lane,
         merging: false,
         yielding: false,
+        coopAccel: Infinity,
+        headway: CONFIG.idm.T,
+        leaderId: null,
+        spread: 0,
+        spreadUntil: this.time + CONFIG.spread.hold,
         spawnTime: this.time,
       });
     }

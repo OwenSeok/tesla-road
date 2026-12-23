@@ -15,6 +15,8 @@ interface Props {
   onSelect: (id: number) => void;
   onSky: () => void;
   onMap: () => void;
+  full: boolean;
+  onFull: () => void;
 }
 
 const PAINTS: [string, number][] = [
@@ -44,7 +46,7 @@ function alertFor(car: Car): { text: string; tone: 'info' | 'warn' } | null {
   return null;
 }
 
-export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, onSky, onMap }: Props) {
+export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, onSky, onMap, full, onFull }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<DriveScene | null>(null);
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -212,6 +214,11 @@ export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, o
           </button>
           <button onClick={onSky} title={{ day: '노을로', dusk: '밤으로', night: '낮으로' }[sky]}>
             {{ day: '◒', dusk: '☾', night: '☀' }[sky]}
+          </button>
+          <button onClick={onFull} title={full ? '전체화면 끝내기' : '전체화면'} aria-label={full ? '전체화면 끝내기' : '전체화면'}>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d={full ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'} />
+            </svg>
           </button>
         </div>
         {car ? (

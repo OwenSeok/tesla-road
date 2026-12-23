@@ -56,9 +56,11 @@ export class V2VNetwork {
     return null;
   }
 
-  /** 지정 차선으로 들어오겠다고 신호를 보낸 차들 */
-  intentsInto(lane: LaneId): V2VMessage[] {
-    return this.board.filter((m) => m.intentLane === lane);
+  /** 해당 차선의 from~to 구간에 있는 차 수 */
+  countIn(lane: LaneId, from: number, to: number, excludeId: number): number {
+    let n = 0;
+    for (const m of this.byLane.get(lane) ?? []) if (m.id !== excludeId && m.x >= from && m.x <= to) n++;
+    return n;
   }
 
   neighbors(x: number, range: number, excludeId: number): V2VMessage[] {

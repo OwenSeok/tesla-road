@@ -36,6 +36,7 @@ export default function App() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const [view, setView] = useState<ViewMode>('reality');
   const [sky, setSky] = useState<Sky>('day');
+  const [full, setFull] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [stats, setStats] = useState<SimStats>(() => world.stats());
   const [selected, setSelected] = useState<Car | null>(null);
@@ -76,6 +77,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [world, toggleZone]);
 
+  // 뒤로 가기나 Esc로 브라우저 전체화면이 풀리면 독도 다시 보여 준다
+  useEffect(() => {
+    const onChange = () => setFull(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  // 아이폰 브라우저는 페이지 전체화면을 지원하지 않으므로 독만 숨긴다
+  const toggleFull = () => {
+    setSheet(null);
+    setFull(!full);
+    if (full) {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+    }
+  };
+
   const toggleV2V = () => {
     world.setV2V(!v2v);
     setV2V(!v2v);
@@ -91,7 +110,7 @@ export default function App() {
   const clock = new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
 
   return (
-    <div className={`screen view-${view}${sky === 'night' ? ' night' : ''}`}>
+    <div className={`screen view-${view}${sky === 'night' ? ' night' : ''}${full ? ' full' : ''}`}>
       <DriveView
         world={world}
         car={selected}
@@ -102,6 +121,8 @@ export default function App() {
         onSelect={setSelectedId}
         onSky={() => setSky((s) => (s === 'day' ? 'dusk' : s === 'dusk' ? 'night' : 'day'))}
         onMap={() => setView('map')}
+        full={full}
+        onFull={toggleFull}
       />
 
       <main className="map">
