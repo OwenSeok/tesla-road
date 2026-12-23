@@ -11,6 +11,8 @@ interface Props {
   emergency: boolean;
   emergencyLane2: boolean;
   showLinks: boolean;
+  overview: boolean;
+  onToggleOverview: () => void;
   onSpawn: (n: number) => void;
   onTogglePause: () => void;
   onSpeed: (v: number) => void;
@@ -65,6 +67,11 @@ export function Controls(p: Props) {
               {s}×
             </button>
           ))}
+        </div>
+        <div className="row">
+          <button className={p.overview ? 'primary' : ''} onClick={p.onToggleOverview}>
+            {p.overview ? '내비 지도 보기' : '차선별 전체 도로 보기'}
+          </button>
         </div>
         <small className="hint">단축키: Space 일시정지 · S 스폰 · C 공사</small>
       </section>

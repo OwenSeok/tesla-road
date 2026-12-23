@@ -15,7 +15,6 @@ interface Props {
   speed: number;
   zoneActive: boolean;
   v2v: boolean;
-  overview: boolean;
   view: ViewMode;
   onCycleView: () => void;
   sheet: Sheet;
@@ -25,7 +24,6 @@ interface Props {
   onSpawn: () => void;
   onToggleZone: () => void;
   onToggleV2V: () => void;
-  onToggleOverview: () => void;
 }
 
 const ICONS = {
@@ -36,7 +34,6 @@ const ICONS = {
   cone: 'M12 3l5 16H7L12 3zM9.500 11h5M8.500 15h7M4 20h16',
   signal: 'M5 9a10 10 0 0 1 14 0M8 12.500a6 6 0 0 1 8 0M12 17h.01',
   view: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
-  map: 'M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zm0 0v14m6-12v14',
   chart: 'M5 20V11m7 9V4m7 16v-6',
 };
 
@@ -67,7 +64,6 @@ export function Dock(p: Props) {
         {item(p.zoneActive ? '공사 해제' : '공사', <Icon d={ICONS.cone} />, p.onToggleZone, p.zoneActive)}
         {item(VIEWS.find((v) => v.id === p.view)!.label, <Icon d={ICONS.view} />, p.onCycleView)}
         {item('V2V', <Icon d={ICONS.signal} />, p.onToggleV2V, p.v2v)}
-        {item(p.overview ? '내비' : '전체 도로', <Icon d={ICONS.map} />, p.onToggleOverview, p.overview)}
       </div>
       {item('통계', <Icon d={ICONS.chart} />, () => toggle('stats'), p.sheet === 'stats')}
     </nav>

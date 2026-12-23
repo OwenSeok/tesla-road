@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CONFIG } from '../sim/config';
 import type { Car } from '../sim/types';
 import type { World } from '../sim/world';
-import { DriveScene } from '../render/scene3d';
+import { DriveScene, type Sky } from '../render/scene3d';
 
 interface Props {
   world: World;
@@ -10,7 +10,11 @@ interface Props {
   car: Car | null;
   selectedId: number | null;
   v2v: boolean;
+  sky: Sky;
+  clock: string;
   onSelect: (id: number) => void;
+  onSky: () => void;
+  onMap: () => void;
 }
 
 const PAINTS: [string, number][] = [
@@ -40,7 +44,7 @@ function alertFor(car: Car): { text: string; tone: 'info' | 'warn' } | null {
   return null;
 }
 
-export function DriveView({ world, car, selectedId, v2v, onSelect }: Props) {
+export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, onSky, onMap }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<DriveScene | null>(null);
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -69,6 +73,10 @@ export function DriveView({ world, car, selectedId, v2v, onSelect }: Props) {
     localStorage.setItem('paint', String(paint));
   }, [paint, world]);
 
+  useEffect(() => {
+    sceneRef.current?.setSky(sky);
+  }, [sky, world]);
+
   const zone = world.zone;
   const limited =
     car && zone && car.lane !== 0 && car.x > zone.start - 60 && car.x < zone.end;
@@ -79,49 +87,20 @@ export function DriveView({ world, car, selectedId, v2v, onSelect }: Props) {
     car && (car.exitIndex >= 0 ? `출구 ${CONFIG.exits[car.exitIndex].name}` : CONFIG.through.name);
 
   const next = car ? CONFIG.exits.find((e) => e.x > car.x) : undefined;
+  const leaving = !!car && !!next && car.exitIndex >= 0 && CONFIG.exits[car.exitIndex] === next;
+  // 공사 구간 밖에서는 이 도로에서 차들이 내는 최고 속도를 표시한다
+  const limit = Math.round(((limited ? CONFIG.construction.speedLimit : CONFIG.desiredSpeed.max) * 3.6) / 10) * 10;
+  const night = sky === 'night';
+  // 차선 변경 신호 또는 출구로 빠지기 직전의 방향지시등
+  const heading = car ? (car.intentLane ?? car.lane) - car.laneY : 0;
+  const signal = Math.abs(heading) > 0.05 ? Math.sign(heading) : leaving && next!.x - car!.x < 150 ? 1 : 0;
+  const progress = car ? Math.min(1, Math.max(0, car.x / car.destination)) * 100 : 0;
+  const power = car ? Math.max(-1, Math.min(1, car.a / 2.5)) : 0;
+  const arrival = new Date(Date.now() + eta * 1000).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+  const km = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(1)}km` : `${Math.round(m)}m`);
 
   return (
     <section className="drive">
-      <div className="drive-top">
-        <div className="gear">
-          {['P', 'R', 'N', 'D'].map((g) => (
-            <span key={g} className={g === 'D' ? 'on' : ''}>
-              {g}
-            </span>
-          ))}
-        </div>
-        <span className="battery">
-          78% <i />
-        </span>
-      </div>
-
-      <div className="speedo">
-        <div className={v2v ? 'wheel on' : 'wheel'} title={v2v ? 'V2V 협력 주행' : 'V2V 끊김'}>
-          <svg viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M3.5 10.5c5-2 12-2 17 0M12 14v7M9.5 12.5h5" />
-          </svg>
-        </div>
-        <div className="speed">{car ? Math.round(car.v * 3.6) : '--'}</div>
-        <div className="unit">km/h</div>
-        {limited && (
-          <div className="limit" title="공사 구간 제한 속도">
-            {Math.round(CONFIG.construction.speedLimit * 3.6)}
-          </div>
-        )}
-      </div>
-
-      {car && (
-        <div className="next-turn">
-          <b>↱ {next ? `${Math.round(next.x - car.x)}m` : '직진'}</b>
-          <span>{next ? `출구 ${next.name}` : '도로 끝까지'}</span>
-        </div>
-      )}
-
-      <div className="alert-slot">
-        {alert && <span className={`alert ${alert.tone}`}>{alert.text}</span>}
-      </div>
-
       {/* 드래그: 가상 카메라 회전 · 더블클릭: 원위치 · 차 클릭: 그 차 따라가기 */}
       <div
         ref={stageRef}
@@ -158,47 +137,120 @@ export function DriveView({ world, car, selectedId, v2v, onSelect }: Props) {
         }}
       />
 
-      {car ? (
-        <div className="trip">
-          <div className="trip-head">
-            <i style={{ background: car.color }} />
-            <b>{dest}</b>
-            <span>차량 #{car.id}</span>
-          </div>
-          <div className="trip-grid">
-            <div>
-              <span>남은 거리</span>
-              <b>{remaining >= 1000 ? `${(remaining / 1000).toFixed(1)}km` : `${Math.round(remaining)}m`}</b>
-            </div>
-            <div>
-              <span>도착까지</span>
-              <b>{eta}초</b>
-            </div>
-            <div>
-              <span>현재 차선</span>
-              <b>{laneName(car.lane)}</b>
-            </div>
-            <div>
-              <span>목표 차선</span>
-              <b>{laneName(car.targetLane)}</b>
-            </div>
-          </div>
-          <div className="paints">
-            {PAINTS.map(([name, color]) => (
-              <button
-                key={name}
-                title={name}
-                aria-label={`차량 색상 ${name}`}
-                aria-pressed={paint === color}
-                style={{ background: `#${color.toString(16).padStart(6, '0')}` }}
-                onClick={() => setPaint(color)}
-              />
+      <div className="power" title="전력 게이지">
+        <i
+          className={power < 0 ? 'regen' : ''}
+          style={power < 0 ? { top: '50%', height: `${-power * 50}%` } : { bottom: '50%', height: `${power * 50}%` }}
+        />
+      </div>
+
+      <div className="hud">
+        <div className="hud-top">
+          <div className="gear">
+            {['P', 'R', 'N', 'D'].map((g) => (
+              <span key={g} className={g === 'D' ? 'on' : ''}>
+                {g}
+              </span>
             ))}
           </div>
+          <span className="battery">
+            <i /> 78%
+          </span>
+          {signal !== 0 && (
+            <svg className={signal < 0 ? 'signal left' : 'signal'} viewBox="0 0 24 24" aria-label={signal < 0 ? '왼쪽 방향지시등' : '오른쪽 방향지시등'}>
+              <path d="M3 9h9V4l9 8-9 8v-5H3z" />
+            </svg>
+          )}
         </div>
-      ) : (
-        <div className="trip empty">주행 중인 차량을 기다리는 중</div>
-      )}
+        <div className="hud-main">
+          <div>
+            <div className="speed">{car ? Math.round(car.v * 3.6) : '--'}</div>
+            <div className="unit">km/h</div>
+          </div>
+          {car && (
+            <div className="next-turn">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={leaving ? 'M7 21V13l9-8M10 4.500h6.500V11' : 'M12 21V4M6 10l6-6 6 6'} />
+              </svg>
+              <div>
+                <b>{next ? km(next.x - car.x) : '직진'}</b>
+                <span>{next ? `출구 ${next.name}${leaving ? '로 나가기' : ' 지나기'}` : '도로 끝까지'}</span>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className={v2v ? 'self-driving on' : 'self-driving'}>
+          <b>Self-Driving</b>
+          <span>{v2v ? 'V2V 협력' : 'V2V 끊김'}</span>
+        </div>
+        {car && (
+          <div className="driven">
+            <b>{km(Math.max(0, car.x))}</b>
+            <span>주행</span>
+          </div>
+        )}
+        <div className={limited ? 'limit active' : 'limit'} title={limited ? '공사 구간 제한 속도' : '도로 최고 속도'}>
+          {limit}
+        </div>
+        {sky !== 'day' && (
+          <svg className="beam" viewBox="0 0 24 24" aria-label="전조등 켜짐">
+            <path d="M13 6c5 0 8 2.500 8 6s-3 6-8 6c1.500-4 1.500-8 0-12zM9 7L3 8.500M9 12H3M9 17l-6-1.500" />
+          </svg>
+        )}
+        {alert && <span className={`alert ${alert.tone}`}>{alert.text}</span>}
+      </div>
+
+      <div className="topbar">
+        <span>{clock}</span>
+        <span>{night ? '☾' : '☀'} 18°C</span>
+      </div>
+
+      <div className="hud-bottom">
+        <div className="hud-buttons">
+          <button className="map-button" onClick={onMap}>
+            지도
+          </button>
+          <button onClick={onSky} title={{ day: '노을로', dusk: '밤으로', night: '낮으로' }[sky]}>
+            {{ day: '◒', dusk: '☾', night: '☀' }[sky]}
+          </button>
+        </div>
+        {car ? (
+          <div className="trip">
+            <div className="trip-row">
+              <b>{arrival}</b>
+              <span>
+                <b>{eta}초</b> <b>{km(remaining)}</b>
+              </span>
+            </div>
+            <div className="trip-row dim">
+              <span>
+                <i style={{ background: car.color }} /> {dest} · 차량 #{car.id}
+              </span>
+              <span>
+                {laneName(car.lane)}
+                {car.targetLane !== car.lane && ` → ${laneName(car.targetLane)}`}
+              </span>
+            </div>
+            <div className="progress" title={`경로의 ${Math.round(progress)}% 주행`}>
+              <i style={{ left: `${progress}%` }} />
+            </div>
+            <div className="paints">
+              {PAINTS.map(([name, color]) => (
+                <button
+                  key={name}
+                  title={name}
+                  aria-label={`차량 색상 ${name}`}
+                  aria-pressed={paint === color}
+                  style={{ background: `#${color.toString(16).padStart(6, '0')}` }}
+                  onClick={() => setPaint(color)}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="trip">주행 중인 차량을 기다리는 중</div>
+        )}
+      </div>
     </section>
   );
 }

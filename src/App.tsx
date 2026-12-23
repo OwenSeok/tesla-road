@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { World } from './sim/world';
-import { CONFIG, type DriveLane } from './sim/config';
+import { type DriveLane } from './sim/config';
 import type { Car, SimStats } from './sim/types';
 import { SimCanvas } from './components/SimCanvas';
 import { Controls } from './components/Controls';
 import { Legend, StatsPanel } from './components/StatsPanel';
 import { DriveView } from './components/DriveView';
+import type { Sky } from './render/scene3d';
 import { NavMap } from './components/NavMap';
+import { NavCard } from './components/NavCard';
 import { Dock, VIEWS, type Sheet, type ViewMode } from './components/Dock';
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
@@ -33,6 +35,7 @@ export default function App() {
   const [overview, setOverview] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [view, setView] = useState<ViewMode>('reality');
+  const [sky, setSky] = useState<Sky>('day');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [stats, setStats] = useState<SimStats>(() => world.stats());
   const [selected, setSelected] = useState<Car | null>(null);
@@ -78,17 +81,27 @@ export default function App() {
     setV2V(!v2v);
   };
 
-  const ahead = selected ? CONFIG.exits.find((e) => e.x > selected.x) : undefined;
+  // 차선별 전체 도로는 지도 자리에 나오므로, 지도가 안 보이는 화면이면 지도로 바꾼다
+  const toggleOverview = () => {
+    if (!overview && view !== 'split') setView('map');
+    setOverview(!overview);
+    setSheet(null);
+  };
+  const lane = selected ? Math.round(selected.laneY) : 0;
   const clock = new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
 
   return (
-    <div className={`screen view-${view}`}>
+    <div className={`screen view-${view}${sky === 'night' ? ' night' : ''}`}>
       <DriveView
         world={world}
         car={selected}
         selectedId={selectedId}
         v2v={v2v}
+        sky={sky}
+        clock={clock}
         onSelect={setSelectedId}
+        onSky={() => setSky((s) => (s === 'day' ? 'dusk' : s === 'dusk' ? 'night' : 'day'))}
+        onMap={() => setView('map')}
       />
 
       <main className="map">
@@ -109,33 +122,31 @@ export default function App() {
             world={world}
             selectedId={selectedId}
             showLinks={showLinks}
+            night={sky === 'night'}
+            visible={view === 'split' || view === 'map'}
             onSelect={setSelectedId}
           />
         )}
 
+        {selected && !overview && <NavCard car={selected} zone={world.zone} />}
         {selected && !overview && (
-          <div className="nav-card">
-            <div className="nav-main">
-              <span className="nav-arrow">{ahead && selected.exitIndex >= 0 && CONFIG.exits[selected.exitIndex].x === ahead.x ? '↗' : '↑'}</span>
-              <div>
-                <b>{ahead ? `${Math.round(ahead.x - selected.x)}m` : '직진'}</b>
-                <span>{ahead ? `출구 ${ahead.name}` : '도로 끝까지'}</span>
-              </div>
-            </div>
-            <div className="nav-sub">
-              목적지 {selected.exitIndex >= 0 ? `출구 ${CONFIG.exits[selected.exitIndex].name}` : CONFIG.through.name}
-              {zoneActive && world.zone && world.zone.start > selected.x
-                ? ` · ${Math.round(world.zone.start - selected.x)}m 앞 공사`
-                : ''}
-            </div>
+          <div className="road-tag">
+            <b>산길 고속도로</b> {lane >= 1 && lane <= 3 ? `${lane}차선` : '비상차선'}
           </div>
         )}
 
         <div className="status">
           <span>{clock}</span>
           <span>18°C</span>
-          <b>TESLA ROAD</b>
         </div>
+        {overview && (
+          <button className="close-overview" onClick={toggleOverview}>
+            내비 지도로
+          </button>
+        )}
+        <button className="back-to-drive" onClick={() => setView('reality')}>
+          주행 화면
+        </button>
 
       </main>
 
@@ -152,6 +163,8 @@ export default function App() {
               emergency={emergency}
               emergencyLane2={emergencyLane2}
               showLinks={showLinks}
+              overview={overview}
+              onToggleOverview={toggleOverview}
               onSpawn={(n) => world.spawn(n)}
               onTogglePause={() => setPaused((p) => !p)}
               onSpeed={setSpeed}
@@ -196,7 +209,6 @@ export default function App() {
         speed={speed}
         zoneActive={zoneActive}
         v2v={v2v}
-        overview={overview}
         view={view}
         onCycleView={() => {
           setSheet(null);
@@ -209,7 +221,6 @@ export default function App() {
         onSpawn={() => world.spawn(1)}
         onToggleZone={toggleZone}
         onToggleV2V={toggleV2V}
-        onToggleOverview={() => setOverview((o) => !o)}
       />
     </div>
   );

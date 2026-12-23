@@ -17,7 +17,7 @@ const LANE_X = [-3.3, 0, 3.6, 7.2, 10.5];
 const EDGES = [-4.8, -1.8, 1.8, 5.4, 9.0, 12.0];
 const HAZE = 0xb9d3ea;
 
-function lateral(laneY: number): number {
+export function lateral(laneY: number): number {
   const v = Math.min(4, Math.max(0, laneY));
   const i = Math.min(3, Math.floor(v));
   return LANE_X[i] + (LANE_X[i + 1] - LANE_X[i]) * (v - i);
@@ -50,6 +50,18 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
   return t;
 }
 
+function skyTexture(stops: [number, string][]): THREE.CanvasTexture {
+  return canvasTexture(4, 256, (c) => {
+    const sky = c.createLinearGradient(0, 0, 0, 256);
+    for (const [at, color] of stops) sky.addColorStop(at, color);
+    c.fillStyle = sky;
+    c.fillRect(0, 0, 4, 256);
+  });
+}
+
+/** 출구 램프 중심선: 램프 시작(출구 20m 전)부터의 거리 → 가로 위치 */
+export const rampX = (along: number): number => EDGES[5] - 2 + (along * along) / 620;
+
 function exitSign(text: string): THREE.Mesh {
   const map = canvasTexture(256, 96, (c) => {
     c.fillStyle = '#11703f';
@@ -77,11 +89,26 @@ function disposeTree(root: THREE.Object3D): void {
   });
 }
 
+export type Sky = 'day' | 'dusk' | 'night';
+
+const SKIES = {
+  day: { fog: HAZE, near: 170, far: 720, env: 0.45, fill: 1.1, sun: 0xfff3e0, sunPower: 2.2, beam: 0 },
+  dusk: { fog: 0xd98a62, near: 150, far: 760, env: 0.3, fill: 0.7, sun: 0xff9a55, sunPower: 1.7, beam: 70 },
+  night: { fog: 0x2a3048, near: 90, far: 620, env: 0.12, fill: 0.35, sun: 0x8fa8e0, sunPower: 0.35, beam: 150 },
+};
+
 export class DriveScene {
   private renderer = new THREE.WebGLRenderer({ antialias: true });
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(48, 1, 0.5, 1400);
   private sun = new THREE.DirectionalLight(0xfff3e0, 2.2);
+  private sky = new THREE.HemisphereLight(0xcfe3ff, 0x8a6f55, 1.1);
+  private headlight = new THREE.SpotLight(0xffdca0, 0, 130, 0.42, 1, 1.2);
+  private duskTexture = skyTexture([[0, '#46598f'], [0.12, '#a97c93'], [0.21, '#f08a4a'], [0.28, '#ffb25a'], [0.4, '#d98a62']]);
+  private dayTexture = skyTexture([[0, '#2f6fbe'], [0.38, '#8fbbe6'], [0.55, '#cfe0f0']]);
+  private nightTexture = skyTexture([[0, '#050a18'], [0.35, '#12203c'], [0.5, '#3a4260'], [0.58, '#5b4a55']]);
+  private night = false;
+  private chevrons = new THREE.Group();
   private road = new THREE.Group();
   private dynamic = new THREE.Group();
   private cars = new Map<number, CarModel>();
@@ -102,20 +129,10 @@ export class DriveScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = canvasTexture(4, 256, (c) => {
-      const sky = c.createLinearGradient(0, 0, 0, 256);
-      sky.addColorStop(0, '#2f6fbe');
-      sky.addColorStop(0.38, '#8fbbe6');
-      sky.addColorStop(0.55, '#cfe0f0');
-      c.fillStyle = sky;
-      c.fillRect(0, 0, 4, 256);
-    });
-    this.scene.fog = new THREE.Fog(HAZE, 170, 720);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.45;
     pmrem.dispose();
-    this.scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x8a6f55, 1.1));
+    this.scene.add(this.sky, this.headlight, this.headlight.target);
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -130,14 +147,51 @@ export class DriveScene {
 
     this.path = new THREE.Mesh(
       new THREE.BufferGeometry(),
-      new THREE.MeshBasicMaterial({ color: 0x2d8cff, transparent: true, opacity: 0.6, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x1682f5, transparent: true, opacity: 0.88, depthWrite: false }),
     );
     this.path.frustumCulled = false;
     this.scene.add(this.path);
 
+    // 내 출구 앞 공중에 뜨는 하늘색 화살표
+    const arrow = new THREE.Shape();
+    [[-0.9, -1.1], [-0.2, -1.1], [0.8, 0], [-0.2, 1.1], [-0.9, 1.1], [0.1, 0]].forEach(([x, y], i) =>
+      i ? arrow.lineTo(x, y) : arrow.moveTo(x, y),
+    );
+    const arrowGeometry = new THREE.ShapeGeometry(arrow);
+    const arrowMaterial = new THREE.MeshBasicMaterial({ color: 0x6cc4ff, side: THREE.DoubleSide, fog: false });
+    for (let i = 0; i < 5; i++) this.chevrons.add(new THREE.Mesh(arrowGeometry, arrowMaterial));
+    this.scene.add(this.chevrons);
+
+    this.setSky('day');
+
     // glb를 읽으면 이미 만든 차를 지워 다음 프레임에 새 모델로 만든다
     void loadCarAssets().then((loaded) => {
       if (loaded) this.clearCars();
+    });
+  }
+
+  setSky(sky: Sky): void {
+    const k = SKIES[sky];
+    this.night = sky !== 'day'; // 노을부터 등화를 켠다
+    this.scene.background = { day: this.dayTexture, dusk: this.duskTexture, night: this.nightTexture }[sky];
+    this.scene.fog = new THREE.Fog(k.fog, k.near, k.far);
+    this.scene.environmentIntensity = k.env;
+    this.sky.intensity = k.fill;
+    this.sun.color.set(k.sun);
+    this.sun.intensity = k.sunPower;
+    this.headlight.intensity = k.beam;
+  }
+
+  private updateChevrons(ego: Car | null): void {
+    const exit = ego && ego.exitIndex >= 0 ? CONFIG.exits[ego.exitIndex] : null;
+    const show = !!ego && !!exit && exit.x - ego.x < 300;
+    this.chevrons.visible = show;
+    if (!show || !exit) return;
+    this.chevrons.children.forEach((c, i) => {
+      const along = 22 + i * 11;
+      const d = exit.x - 20 + along;
+      c.position.set(rampX(along) + curve(d), 3, -d);
+      c.rotation.y = heading(d);
     });
   }
 
@@ -221,7 +275,7 @@ export class DriveScene {
       for (let i = 0; i < pr.count; i++) {
         const along = 45 - pr.getZ(i); // 0 → 90
         const d = exit.x - 20 + along;
-        pr.setXYZ(i, pr.getX(i) + EDGES[5] - 2 + (along * along) / 620, 0.03, -d);
+        pr.setXYZ(i, pr.getX(i) + rampX(along), 0.03, -d);
       }
       this.road.add(new THREE.Mesh(bend(ramp), asphalt));
       for (const [ahead, label] of [
@@ -327,7 +381,8 @@ export class DriveScene {
       model.setState({
         ego: car.id === ego?.id,
         paint: car.id === ego?.id ? this.egoPaint : 0xc4c9d1,
-        braking: car.yielding || car.a < -2,
+        night: this.night,
+        braking: car.yielding || car.a < -1,
         blink: signalling && blinkOn ? ((car.intentLane ?? car.lane) < car.laneY ? -1 : 1) : 0,
         tag: car.color,
       });
@@ -345,13 +400,20 @@ export class DriveScene {
     const x0 = lateral(ego.laneY);
     const x1 = LANE_X[ego.targetLane];
     const start = ego.x - 1;
+    const exit = ego.exitIndex >= 0 ? CONFIG.exits[ego.exitIndex] : null;
     const positions: number[] = [];
     const index: number[] = [];
     const steps = 30;
     for (let i = 0; i <= steps; i++) {
       const d = (i / steps) * 80;
       const t = Math.min(1, d / 35);
-      const x = x0 + (x1 - x0) * t * t * (3 - 2 * t);
+      let x = x0 + (x1 - x0) * t * t * (3 - 2 * t);
+      // 내 출구에서는 경로가 램프로 빠진다
+      const along = exit && ego.targetLane === 3 ? start + d - (exit.x - 20) : 0;
+      if (along > 0) {
+        const k = Math.min(1, along / 40);
+        x += (rampX(along) - x) * k * k * (3 - 2 * k);
+      }
       const cx = x + curve(start + d);
       positions.push(cx - 0.9, 0.06, -(start + d), cx + 0.9, 0.06, -(start + d));
       if (i < steps) {
@@ -390,6 +452,7 @@ export class DriveScene {
     this.updateZone(world);
     this.updateCars(world, ego);
     this.path.visible = ego !== null;
+    this.updateChevrons(ego);
 
     if (ego) {
       this.updatePath(ego);
@@ -410,6 +473,8 @@ export class DriveScene {
       this.camera.lookAt(curve(ahead) + this.camX, 1, -ahead);
       this.sun.position.set(curve(d) + this.camX - 35, 55, -d + 25);
       this.sun.target.position.set(curve(d) + this.camX, 0, -d - 20);
+      this.headlight.position.set(curve(d + 2) + x, 1.6, -d - 2);
+      this.headlight.target.position.set(curve(d + 45) + x, 0, -d - 45);
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -418,6 +483,9 @@ export class DriveScene {
     for (const model of this.cars.values()) model.dispose();
     disposeTree(this.road);
     disposeTree(this.dynamic);
+    this.dayTexture.dispose();
+    this.duskTexture.dispose();
+    this.nightTexture.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

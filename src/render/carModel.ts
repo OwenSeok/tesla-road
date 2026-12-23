@@ -196,12 +196,37 @@ const capMaterial = new THREE.MeshStandardMaterial({ color: 0x5b6069, metalness:
 const trimMaterial = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.6 });
 const headMaterial = new THREE.MeshBasicMaterial({ color: 0xf4f8ff });
 const tailMaterial = new THREE.MeshBasicMaterial({ color: 0x8c1020 });
+const nightTailMaterial = new THREE.MeshBasicMaterial({ color: 0xc8142a });
 const brakeMaterial = new THREE.MeshBasicMaterial({ color: 0xff2030 });
 const blinkMaterial = new THREE.MeshBasicMaterial({ color: 0xffb300 });
 
+/** 밤에 차 앞뒤 노면에 번지는 불빛 */
+function glow(color: string, width: number, length: number): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const c = canvas.getContext('2d')!;
+  const g = c.createRadialGradient(32, 32, 2, 32, 32, 32);
+  g.addColorStop(0, color);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 64, 64);
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(canvas),
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  return mesh;
+}
+const headGlow = glow('rgba(255,214,140,0.42)', 6.5, 19);
+const tailGlow = glow('rgba(255,20,32,0.75)', 3.4, 4.5);
+
 export interface CarModel {
   group: THREE.Group;
-  setState(state: { ego: boolean; paint: number; braking: boolean; blink: -1 | 0 | 1; tag: string }): void;
+  setState(state: { ego: boolean; paint: number; braking: boolean; night: boolean; blink: -1 | 0 | 1; tag: string }): void;
   dispose(): void;
 }
 
@@ -278,12 +303,19 @@ export function createCarModel(variant: Variant, asset?: THREE.Object3D): CarMod
   const blinkers = [-1, 1].map((side) =>
     [-1, 1].map((end) => box(blinkMaterial, 0.14, 0.14, 0.14, side * w * 0.8, noseY + 0.14, end * (half - 0.12))),
   );
+  const pools = [headGlow, tailGlow].map((source, i) => {
+    const pool = source.clone(); // 형상과 재질은 모든 차가 함께 쓴다
+    pool.position.set(0, 0.07, i ? half + 1.6 : -half - 7);
+    pool.raycast = () => {};
+    group.add(pool);
+    return pool;
+  });
   const tag = add(dotGeometry, tagMaterial, 0, 2.2, 0);
   tag.castShadow = false;
 
   return {
     group,
-    setState({ ego, paint: body, braking, blink, tag: color }) {
+    setState({ ego, paint: body, braking, night, blink, tag: color }) {
       paint.color.set(body);
       tagMaterial.color.set(color);
       tag.visible = !ego;
@@ -291,7 +323,19 @@ export function createCarModel(variant: Variant, asset?: THREE.Object3D): CarMod
         t.material = braking ? brakeMaterial : tailMaterial;
         t.visible = !asset || (braking && !lamps.brake);
       }
-      if (lamps.brake) lamps.brake.visible = braking;
+      pools[0].visible = night;
+      // 감속하면 뒤쪽 노면의 붉은 빛이 넓게 번진다
+      pools[1].visible = night || braking;
+      const spread = braking ? 2.1 : 1;
+      pools[1].scale.set(spread, 1, spread);
+      pools[1].position.z = half + 1 + spread * 1.2;
+      if (lamps.brake) {
+        // 밤에는 미등으로 은은하게, 제동하면 밝게
+        lamps.brake.visible = braking || night;
+        lamps.brake.traverse((o) => {
+          if (o instanceof THREE.Mesh) o.material = braking ? brakeMaterial : nightTailMaterial;
+        });
+      }
       if (lamps.left) lamps.left.visible = blink === -1;
       if (lamps.right) lamps.right.visible = blink === 1;
       blinkers[0].forEach((b) => (b.visible = blink === -1 && !lamps.left));
