@@ -17,6 +17,8 @@ interface Props {
   onMap: () => void;
   full: boolean;
   onFull: () => void;
+  /** 다른 화면이 덮고 있으면 3D를 그리지 않는다 */
+  active: boolean;
 }
 
 const PAINTS: [string, number][] = [
@@ -46,19 +48,21 @@ function alertFor(car: Car): { text: string; tone: 'info' | 'warn' } | null {
   return null;
 }
 
-export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, onSky, onMap, full, onFull }: Props) {
+export function DriveView({ world, car, selectedId, v2v, sky, clock, onSelect, onSky, onMap, full, onFull, active }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<DriveScene | null>(null);
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const idRef = useRef(selectedId);
   idRef.current = selectedId;
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   useEffect(() => {
     const scene = new DriveScene(stageRef.current!);
     sceneRef.current = scene;
     let raf = 0;
     const frame = () => {
-      scene.render(world, idRef.current);
+      if (activeRef.current) scene.render(world, idRef.current);
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);

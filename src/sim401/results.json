@@ -1,0 +1,106 @@
+{
+  "3000": {
+    "human": {
+      "runs": 5,
+      "speed": 98,
+      "trip": 11.2,
+      "tripMin": 11.1,
+      "tripMax": 11.2,
+      "jam": 0,
+      "done": 5753.4,
+      "waiting": 0,
+      "missed": 46,
+      "crashes": 0
+    },
+    "tesla": {
+      "runs": 5,
+      "speed": 98.5,
+      "trip": 11.2,
+      "tripMin": 11.1,
+      "tripMax": 11.2,
+      "jam": 0,
+      "done": 5713.4,
+      "waiting": 0,
+      "missed": 0,
+      "crashes": 0
+    }
+  },
+  "4000": {
+    "human": {
+      "runs": 5,
+      "speed": 90.9,
+      "trip": 11.7,
+      "tripMin": 11.5,
+      "tripMax": 11.9,
+      "jam": 0.1,
+      "done": 7532.2,
+      "waiting": 0.8,
+      "missed": 108.6,
+      "crashes": 0
+    },
+    "tesla": {
+      "runs": 5,
+      "speed": 95.1,
+      "trip": 11.5,
+      "tripMin": 11.5,
+      "tripMax": 11.6,
+      "jam": 0,
+      "done": 7631,
+      "waiting": 1.6,
+      "missed": 0,
+      "crashes": 0
+    }
+  },
+  "4800": {
+    "human": {
+      "runs": 5,
+      "speed": 49.2,
+      "trip": 17.5,
+      "tripMin": 16.4,
+      "tripMax": 19.3,
+      "jam": 5.5,
+      "done": 8083.6,
+      "waiting": 257.6,
+      "missed": 219,
+      "crashes": 0
+    },
+    "tesla": {
+      "runs": 5,
+      "speed": 89.5,
+      "trip": 12.1,
+      "tripMin": 12,
+      "tripMax": 12.4,
+      "jam": 0.1,
+      "done": 9106,
+      "waiting": 1.2,
+      "missed": 0,
+      "crashes": 0
+    }
+  },
+  "5400": {
+    "human": {
+      "runs": 5,
+      "speed": 31.1,
+      "trip": 22.8,
+      "tripMin": 21.9,
+      "tripMax": 23.5,
+      "jam": 8.1,
+      "done": 8189,
+      "waiting": 1422.2,
+      "missed": 205.8,
+      "crashes": 0
+    },
+    "tesla": {
+      "runs": 5,
+      "speed": 76.3,
+      "trip": 12.8,
+      "tripMin": 12.5,
+      "tripMax": 12.9,
+      "jam": 0.2,
+      "done": 10042.6,
+      "waiting": 157,
+      "missed": 0,
+      "crashes": 0
+    }
+  }
+}

@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b",
+    "bench401": "esbuild scripts/bench401.ts --bundle --platform=node --outfile=node_modules/.tmp/bench401.cjs --log-level=warning && node node_modules/.tmp/bench401.cjs > node_modules/.tmp/bench401.txt && node scripts/collect401.mjs node_modules/.tmp/bench401.txt",
     "bench": "esbuild scripts/bench.ts --bundle --platform=node --outfile=node_modules/.tmp/bench.cjs --log-level=warning && node node_modules/.tmp/bench.cjs"
   },
   "dependencies": {

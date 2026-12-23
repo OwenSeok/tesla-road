@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { World } from './sim/world';
 import { type DriveLane } from './sim/config';
 import type { Car, SimStats } from './sim/types';
@@ -10,6 +10,8 @@ import type { Sky } from './render/scene3d';
 import { NavMap } from './components/NavMap';
 import { NavCard } from './components/NavCard';
 import { Dock, VIEWS, type Sheet, type ViewMode } from './components/Dock';
+
+const Mode401 = lazy(() => import('./components/Mode401'));
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
 
@@ -37,6 +39,7 @@ export default function App() {
   const [view, setView] = useState<ViewMode>('reality');
   const [sky, setSky] = useState<Sky>('day');
   const [full, setFull] = useState(false);
+  const [mode401, setMode401] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [stats, setStats] = useState<SimStats>(() => world.stats());
   const [selected, setSelected] = useState<Car | null>(null);
@@ -123,6 +126,7 @@ export default function App() {
         onMap={() => setView('map')}
         full={full}
         onFull={toggleFull}
+        active={!mode401}
       />
 
       <main className="map">
@@ -130,7 +134,7 @@ export default function App() {
         <div className="overview">
           <SimCanvas
             world={world}
-            paused={paused}
+            paused={paused || mode401}
             speed={speed}
             showLinks={showLinks}
             selectedId={selectedId}
@@ -144,7 +148,7 @@ export default function App() {
             selectedId={selectedId}
             showLinks={showLinks}
             night={sky === 'night'}
-            visible={view === 'split' || view === 'map'}
+            visible={!mode401 && (view === 'split' || view === 'map')}
             onSelect={setSelectedId}
           />
         )}
@@ -242,7 +246,16 @@ export default function App() {
         onSpawn={() => world.spawn(1)}
         onToggleZone={toggleZone}
         onToggleV2V={toggleV2V}
+        on401={() => {
+          setSheet(null);
+          setMode401(true);
+        }}
       />
+      {mode401 && (
+        <Suspense fallback={<div className="m401" />}>
+          <Mode401 onClose={() => setMode401(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -24,6 +24,7 @@ interface Props {
   onSpawn: () => void;
   onToggleZone: () => void;
   onToggleV2V: () => void;
+  on401: () => void;
 }
 
 const ICONS = {
@@ -64,6 +65,7 @@ export function Dock(p: Props) {
         {item(p.zoneActive ? '공사 해제' : '공사', <Icon d={ICONS.cone} />, p.onToggleZone, p.zoneActive)}
         {item(VIEWS.find((v) => v.id === p.view)!.label, <Icon d={ICONS.view} />, p.onCycleView)}
         {item('V2V', <Icon d={ICONS.signal} />, p.onToggleV2V, p.v2v)}
+        {item('401 비교', <b>401</b>, p.on401)}
       </div>
       {item('통계', <Icon d={ICONS.chart} />, () => toggle('stats'), p.sheet === 'stats')}
     </nav>
