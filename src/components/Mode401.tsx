@@ -3,6 +3,8 @@ import { Corridor, type Fleet } from '../sim401/engine';
 import { PRESETS } from '../sim401/presets';
 import { INTERCHANGES, ROAD, entryX, exitX } from '../sim401/road';
 import results from '../sim401/results.json';
+import { speedColor } from '../sim401/speedColor';
+import { Why401 } from './Why401';
 import './Mode401.css';
 
 interface Result {
@@ -26,9 +28,6 @@ const WARM = 45 * 60;
 /** 확대 화면에 담는 도로 길이 (m) */
 const WINDOW = 900;
 const BIN = 200;
-
-const speedColor = (kmh: number | null) =>
-  kmh === null ? '#3a3f47' : kmh >= 80 ? '#2fbf71' : kmh >= 60 ? '#b5c93a' : kmh >= 40 ? '#f0a020' : '#e5383b';
 
 interface Live {
   speed: number;
@@ -278,6 +277,8 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
         </section>
       ))}
       <p className="m401-hint">위쪽 색 띠를 누르거나 끌면 그 구간을 확대해서 볼 수 있어요. 초록은 원활, 빨강은 정체예요.</p>
+
+      <Why401 />
 
       <section className="m401-why">
         <h2>왜 필요할까요?</h2>
