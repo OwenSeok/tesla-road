@@ -72,13 +72,13 @@ export function render(
   const L = makeLayout(width);
 
   // 배경
-  ctx.fillStyle = '#16301f';
+  ctx.fillStyle = '#e7e9e5';
   ctx.fillRect(0, 0, width, height);
 
   // 출구 램프 (오른쪽 비상차선 너머로 빠짐)
   for (const exit of CONFIG.exits) {
     const x = L.toPx(exit.x);
-    ctx.fillStyle = '#3a3d42';
+    ctx.fillStyle = '#c3c7cd';
     ctx.beginPath();
     ctx.moveTo(x - 70 * L.scale, ROAD_BOTTOM);
     ctx.lineTo(x, ROAD_BOTTOM);
@@ -91,12 +91,12 @@ export function render(
     ctx.textAlign = 'center';
     ctx.fillText(`출구 ${exit.name}`, x + 30, ROAD_BOTTOM + 78);
     ctx.font = '11px system-ui, sans-serif';
-    ctx.fillStyle = '#9fb3a6';
+    ctx.fillStyle = '#5f6670';
     ctx.fillText(`${exit.x}m`, x + 30, ROAD_BOTTOM + 93);
   }
 
   // 주행 차선 아스팔트
-  ctx.fillStyle = '#3a3d42';
+  ctx.fillStyle = '#c3c7cd';
   ctx.fillRect(0, LANES_TOP, width, LANE_H * CONFIG.laneCount);
 
   drawShoulders(ctx, world, L, width);
@@ -104,7 +104,7 @@ export function render(
   // 차선 라벨
   ctx.font = 'bold 11px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
   for (const lane of [1, 2, 3]) ctx.fillText(`${lane}차선`, 4, L.laneCenter(lane) + 4);
 
   // 도로 가장자리선 + 차선 구분선
@@ -133,7 +133,7 @@ export function render(
   ctx.font = 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'right';
   ctx.fillText('통과 →', width - 6, ROAD_TOP - 10);
-  ctx.fillStyle = '#9fb3a6';
+  ctx.fillStyle = '#5f6670';
   ctx.textAlign = 'left';
   ctx.fillText('진입 →', 4, ROAD_TOP - 10);
 
@@ -155,16 +155,16 @@ function drawShoulders(
   const right = { y: LANES_BOTTOM, h: SHOULDER_H };
 
   for (const s of [left, right]) {
-    hatch(ctx, 0, s.y, width, s.h, '#2a2d31', 'rgba(150,156,166,0.55)');
+    hatch(ctx, 0, s.y, width, s.h, '#d6d8dc', 'rgba(140,146,156,0.55)');
   }
-  ctx.strokeStyle = 'rgba(200,205,214,0.5)';
+  ctx.strokeStyle = 'rgba(90,96,108,0.4)';
   ctx.lineWidth = 1;
   ctx.strokeRect(0, left.y + 0.5, width, left.h - 1);
   ctx.strokeRect(0, right.y + 0.5, width, right.h - 1);
 
   ctx.font = '10px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(210,214,222,0.8)';
+  ctx.fillStyle = 'rgba(50,54,62,0.9)';
   ctx.fillText('비상차선 · 폐쇄', 4, left.y + left.h / 2 + 3);
   ctx.fillText('비상차선 · 출구/긴급 전용 (폐쇄)', 4, right.y + right.h / 2 + 3);
 
@@ -176,7 +176,7 @@ function drawShoulders(
   const x1 = L.toPx(seg.end);
   const xr = L.toPx(seg.rejoin);
 
-  ctx.fillStyle = '#3a3d42';
+  ctx.fillStyle = '#c3c7cd';
   ctx.fillRect(x0, left.y, x1 - x0, left.h);
 
   // 개방 구간 가장자리 (재합류 지점 이후 합류 테이퍼는 점선)
@@ -196,7 +196,7 @@ function drawShoulders(
   ctx.stroke();
   ctx.setLineDash([]);
   // 재합류 지점 표시
-  ctx.strokeStyle = '#7fe0a0';
+  ctx.strokeStyle = '#12834a';
   ctx.beginPath();
   ctx.moveTo(xr, left.y);
   ctx.lineTo(xr, left.y + left.h);
@@ -210,7 +210,7 @@ function drawShoulders(
     x0 + 6,
     left.y + left.h / 2 + 3,
   );
-  ctx.fillStyle = '#7fe0a0';
+  ctx.fillStyle = '#12834a';
   ctx.textAlign = 'right';
   ctx.fillText(`1차선 재합류 ▶ 공사 끝 +${Math.round(seg.rejoin - z.end)}m`, xr - 6, left.y + left.h / 2 + 3);
 }

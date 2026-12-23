@@ -1,3 +1,6 @@
 node_modules
 dist
 *.local
+
+# 재배포 조건이 있는 3D 모델은 저장소에 올리지 않음
+public/models/*.glb

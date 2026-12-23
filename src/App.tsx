@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { World } from './sim/world';
-import type { DriveLane } from './sim/config';
+import { CONFIG, type DriveLane } from './sim/config';
 import type { Car, SimStats } from './sim/types';
 import { SimCanvas } from './components/SimCanvas';
 import { Controls } from './components/Controls';
-import { CarInspector, Legend, StatsPanel } from './components/StatsPanel';
+import { Legend, StatsPanel } from './components/StatsPanel';
+import { DriveView } from './components/DriveView';
+import { NavMap } from './components/NavMap';
+import { Dock, VIEWS, type Sheet, type ViewMode } from './components/Dock';
+
+const SPEEDS = [0.25, 0.5, 1, 2, 4];
 
 export default function App() {
   const worldRef = useRef<World>();
@@ -25,17 +30,27 @@ export default function App() {
   const [emergency, setEmergency] = useState(world.emergencyDiversion);
   const [emergencyLane2, setEmergencyLane2] = useState(world.laneTwoShoulder);
   const [showLinks, setShowLinks] = useState(false);
+  const [overview, setOverview] = useState(false);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [view, setView] = useState<ViewMode>('reality');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [stats, setStats] = useState<SimStats>(() => world.stats());
   const [selected, setSelected] = useState<Car | null>(null);
 
   // UI 패널은 5Hz로 갱신 (시뮬레이션/렌더링은 rAF 루프에서 별도로 동작)
   useEffect(() => {
-    const id = setInterval(() => {
+    const update = () => {
       setStats(world.stats());
-      const car = selectedId !== null ? world.cars.find((c) => c.id === selectedId) : undefined;
+      let car = selectedId !== null ? world.cars.find((c) => c.id === selectedId) : undefined;
+      if (!car && world.cars.length) {
+        // 따라가던 차가 도착했으면 가장 최근에 진입한 차를 이어서 따라간다
+        car = world.cars.reduce((a, b) => (b.x < a.x ? b : a));
+        setSelectedId(car.id);
+      }
       setSelected(car ? { ...car } : null);
-    }, 200);
+    };
+    update(); // 선택이 바뀌면 카드도 바로 갱신
+    const id = setInterval(update, 200);
     return () => clearInterval(id);
   }, [world, selectedId]);
 
@@ -58,77 +73,144 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [world, toggleZone]);
 
-  return (
-    <div className="app">
-      <header>
-        <h1>
-          Tesla Road <span>v1</span>
-        </h1>
-        <p>
-          3차선 고속도로 V2V 시뮬레이션 — 목적지가 먼 차는 1차선, 가까운 차는 3차선으로 자동
-          배정되고, 공사 구간 정보는 모든 차에 브로드캐스트됩니다.
-        </p>
-      </header>
+  const toggleV2V = () => {
+    world.setV2V(!v2v);
+    setV2V(!v2v);
+  };
 
-      <SimCanvas
+  const ahead = selected ? CONFIG.exits.find((e) => e.x > selected.x) : undefined;
+  const clock = new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+
+  return (
+    <div className={`screen view-${view}`}>
+      <DriveView
         world={world}
-        paused={paused}
-        speed={speed}
-        showLinks={showLinks}
+        car={selected}
         selectedId={selectedId}
+        v2v={v2v}
         onSelect={setSelectedId}
       />
-      <Legend />
 
-      <div className="panels">
-        <Controls
-          paused={paused}
-          speed={speed}
-          autoRate={autoRate}
-          zoneActive={zoneActive}
-          zoneLane={zoneLane}
-          zoneStart={zoneStart}
-          v2v={v2v}
-          emergency={emergency}
-          emergencyLane2={emergencyLane2}
-          showLinks={showLinks}
-          onSpawn={(n) => world.spawn(n)}
-          onTogglePause={() => setPaused((p) => !p)}
-          onSpeed={setSpeed}
-          onAutoRate={(v) => {
-            world.autoSpawnRate = v;
-            setAutoRate(v);
-          }}
-          onToggleZone={toggleZone}
-          onZoneLane={(l) => {
-            world.setZoneLane(l);
-            setZoneLane(l);
-          }}
-          onZoneStart={(s) => {
-            world.setZoneStart(s);
-            setZoneStart(s);
-          }}
-          onToggleV2V={() => {
-            world.setV2V(!v2v);
-            setV2V(!v2v);
-          }}
-          onToggleEmergency={() => {
-            world.setEmergencyDiversion(!emergency);
-            setEmergency(!emergency);
-          }}
-          onToggleEmergencyLane2={() => {
-            world.setLaneTwoShoulder(!emergencyLane2);
-            setEmergencyLane2(!emergencyLane2);
-          }}
-          onToggleLinks={() => setShowLinks((s) => !s)}
-          onReset={() => {
-            world.reset();
-            setSelectedId(null);
-          }}
-        />
-        <StatsPanel stats={stats} />
-        <CarInspector car={selected} />
-      </div>
+      <main className="map">
+        {/* SimCanvas는 시뮬레이션 루프를 담당하므로 내비 모드에서도 계속 마운트해 둔다 */}
+        <div className="overview">
+          <SimCanvas
+            world={world}
+            paused={paused}
+            speed={speed}
+            showLinks={showLinks}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
+          <Legend />
+        </div>
+        {!overview && (
+          <NavMap
+            world={world}
+            selectedId={selectedId}
+            showLinks={showLinks}
+            onSelect={setSelectedId}
+          />
+        )}
+
+        {selected && !overview && (
+          <div className="nav-card">
+            <div className="nav-main">
+              <span className="nav-arrow">{ahead && selected.exitIndex >= 0 && CONFIG.exits[selected.exitIndex].x === ahead.x ? '↗' : '↑'}</span>
+              <div>
+                <b>{ahead ? `${Math.round(ahead.x - selected.x)}m` : '직진'}</b>
+                <span>{ahead ? `출구 ${ahead.name}` : '도로 끝까지'}</span>
+              </div>
+            </div>
+            <div className="nav-sub">
+              목적지 {selected.exitIndex >= 0 ? `출구 ${CONFIG.exits[selected.exitIndex].name}` : CONFIG.through.name}
+              {zoneActive && world.zone && world.zone.start > selected.x
+                ? ` · ${Math.round(world.zone.start - selected.x)}m 앞 공사`
+                : ''}
+            </div>
+          </div>
+        )}
+
+        <div className="status">
+          <span>{clock}</span>
+          <span>18°C</span>
+          <b>TESLA ROAD</b>
+        </div>
+
+      </main>
+
+        {sheet === 'controls' && (
+          <div className="sheet">
+            <Controls
+              paused={paused}
+              speed={speed}
+              autoRate={autoRate}
+              zoneActive={zoneActive}
+              zoneLane={zoneLane}
+              zoneStart={zoneStart}
+              v2v={v2v}
+              emergency={emergency}
+              emergencyLane2={emergencyLane2}
+              showLinks={showLinks}
+              onSpawn={(n) => world.spawn(n)}
+              onTogglePause={() => setPaused((p) => !p)}
+              onSpeed={setSpeed}
+              onAutoRate={(v) => {
+                world.autoSpawnRate = v;
+                setAutoRate(v);
+              }}
+              onToggleZone={toggleZone}
+              onZoneLane={(l) => {
+                world.setZoneLane(l);
+                setZoneLane(l);
+              }}
+              onZoneStart={(s) => {
+                world.setZoneStart(s);
+                setZoneStart(s);
+              }}
+              onToggleV2V={toggleV2V}
+              onToggleEmergency={() => {
+                world.setEmergencyDiversion(!emergency);
+                setEmergency(!emergency);
+              }}
+              onToggleEmergencyLane2={() => {
+                world.setLaneTwoShoulder(!emergencyLane2);
+                setEmergencyLane2(!emergencyLane2);
+              }}
+              onToggleLinks={() => setShowLinks((s) => !s)}
+              onReset={() => {
+                world.reset();
+                setSelectedId(null);
+              }}
+            />
+          </div>
+        )}
+        {sheet === 'stats' && (
+          <div className="sheet">
+            <StatsPanel stats={stats} />
+          </div>
+        )}
+
+      <Dock
+        paused={paused}
+        speed={speed}
+        zoneActive={zoneActive}
+        v2v={v2v}
+        overview={overview}
+        view={view}
+        onCycleView={() => {
+          setSheet(null);
+          setView((v) => VIEWS[(VIEWS.findIndex((x) => x.id === v) + 1) % VIEWS.length].id);
+        }}
+        sheet={sheet}
+        onSheet={setSheet}
+        onTogglePause={() => setPaused((p) => !p)}
+        onCycleSpeed={() => setSpeed((s) => SPEEDS[(SPEEDS.indexOf(s) + 1) % SPEEDS.length])}
+        onSpawn={() => world.spawn(1)}
+        onToggleZone={toggleZone}
+        onToggleV2V={toggleV2V}
+        onToggleOverview={() => setOverview((o) => !o)}
+      />
     </div>
   );
 }
