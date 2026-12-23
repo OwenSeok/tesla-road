@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../sim/config';
 import { shoulderSegment } from '../sim/emergency';
+import { plannedLaneY } from '../sim/laneChange';
 import type { Car } from '../sim/types';
 import type { World } from '../sim/world';
 import { carAssets, loadCarAssets } from './carAssets';
@@ -15,6 +16,7 @@ import { FROM, TO, bend, buildTerrain, curve, heading } from './terrain';
  */
 
 const LANE_X = [-3.3, 0, 3.6, 7.2, 10.5];
+const LANE_WIDTH = 3.6;
 const EDGES = [-4.8, -1.8, 1.8, 5.4, 9.0, 12.0];
 
 export function lateral(laneY: number): number {
@@ -94,6 +96,7 @@ export class DriveScene {
   private night = false;
   private chevrons = new THREE.Group();
   private road = new THREE.Group();
+  private terrain = buildTerrain();
   private dynamic = new THREE.Group();
   private cars = new Map<number, CarModel>();
   private zoneKey = '';
@@ -128,7 +131,7 @@ export class DriveScene {
     this.scene.add(this.sun, this.sun.target, this.road, this.dynamic);
 
     this.buildRoad();
-    this.road.add(buildTerrain());
+    this.road.add(this.terrain.group);
 
     this.path = new THREE.Mesh(
       new THREE.BufferGeometry(),
@@ -368,11 +371,10 @@ export class DriveScene {
         this.cars.set(car.id, model);
         this.scene.add(model.group);
       }
-      const drift = car.lane - car.laneY;
       const d = car.x - CONFIG.car.length / 2;
       model.group.position.set(lateral(car.laneY) + curve(d), 0, -d);
-      model.group.rotation.y = heading(d) - Math.sign(drift) * Math.min(Math.abs(drift), 0.5) * 0.16;
-      const signalling = car.intentLane !== null || Math.abs(drift) > 0.05;
+      model.group.rotation.y = heading(d) - Math.atan2(car.sideV * LANE_WIDTH, Math.max(car.v, 4));
+      const signalling = car.intentLane !== null || car.shift < 1;
       model.setState({
         ego: car.id === ego?.id,
         paint: car.id === ego?.id ? this.egoPaint : 0xc4c9d1,
@@ -392,8 +394,6 @@ export class DriveScene {
 
   /** 자차가 가려는 경로를 파란 띠로 표시 */
   private updatePath(ego: Car): void {
-    const x0 = lateral(ego.laneY);
-    const x1 = LANE_X[ego.targetLane];
     const start = ego.x - 1;
     const exit = ego.exitIndex >= 0 ? CONFIG.exits[ego.exitIndex] : null;
     const positions: number[] = [];
@@ -401,8 +401,7 @@ export class DriveScene {
     const steps = 30;
     for (let i = 0; i <= steps; i++) {
       const d = (i / steps) * 80;
-      const t = Math.min(1, d / 35);
-      let x = x0 + (x1 - x0) * t * t * (3 - 2 * t);
+      let x = lateral(plannedLaneY(ego, d));
       // 내 출구에서는 경로가 램프로 빠진다
       const along = exit && ego.targetLane === 3 ? start + d - (exit.x - 20) : 0;
       if (along > 0) {
@@ -472,6 +471,7 @@ export class DriveScene {
       this.headlight.position.set(curve(d + 2) + x, 1.6, -d - 2);
       this.headlight.target.position.set(curve(d + 45) + x, 0, -d - 45);
     }
+    this.terrain.update(this.camera);
     this.renderer.render(this.scene, this.camera);
   }
 

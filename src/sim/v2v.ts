@@ -1,4 +1,5 @@
 import type { LaneId } from './config';
+import { leavingLane } from './laneChange';
 import type { BroadcastEvent, Car, V2VMessage } from './types';
 
 type Listener = (ev: BroadcastEvent) => void;
@@ -20,14 +21,18 @@ export class V2VNetwork {
       id: c.id,
       x: c.x,
       lane: c.lane,
+      leaving: leavingLane(c),
       v: c.v,
       intentLane: c.intentLane,
     }));
     this.byLane.clear();
     for (const m of this.board) {
-      let arr = this.byLane.get(m.lane);
-      if (!arr) this.byLane.set(m.lane, (arr = []));
-      arr.push(m);
+      // 차선을 옮기는 중인 차는 두 차선 모두에서 보인다
+      for (const lane of m.leaving === null ? [m.lane] : [m.lane, m.leaving]) {
+        let arr = this.byLane.get(lane);
+        if (!arr) this.byLane.set(lane, (arr = []));
+        arr.push(m);
+      }
     }
     for (const arr of this.byLane.values()) arr.sort((p, q) => p.x - q.x);
   }

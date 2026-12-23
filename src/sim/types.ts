@@ -14,6 +14,15 @@ export interface Car {
   lane: LaneId;
   /** 렌더링용 연속 차선 좌표 (차선 변경 애니메이션) */
   laneY: number;
+  /** 차선 변경을 시작한 차선과 진행도 (0~1, 1 = 변경 중 아님) */
+  fromLane: LaneId;
+  shift: number;
+  /** 이번 차선 변경에 걸리는 시간 (s) */
+  shiftTime: number;
+  /** 옆으로 움직이는 속도 (차선/초, 오른쪽 +) */
+  sideV: number;
+  /** 깜빡이를 켜고 지난 시간 (s) */
+  signalTime: number;
   v: number;
   a: number;
   /** 희망 속도 */
@@ -46,6 +55,8 @@ export interface V2VMessage {
   id: number;
   x: number;
   lane: LaneId;
+  /** 차선 변경 중 아직 걸쳐 있는 원래 차선 */
+  leaving: LaneId | null;
   v: number;
   intentLane: LaneId | null;
 }

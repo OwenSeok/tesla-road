@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { random } from './terrain';
 
-/** 잎 무늬를 입힌 작은 판을 여러 장 겹쳐 만드는 나무, 덤불, 풀 */
+/** 잎 무늬를 입힌 작은 판을 겹쳐 만드는 풀과, 식물을 구간별로 심는 함수 (나무와 덤불은 trees.ts) */
 
 export interface Plant {
   geometry: THREE.BufferGeometry;
@@ -23,37 +23,6 @@ function sprite(draw: (c: CanvasRenderingContext2D, rand: () => number) => void,
   t.anisotropy = 4;
   return t;
 }
-
-/** 가지 끝의 잎 뭉치 */
-const leaves = () =>
-  sprite((c, rand) => {
-    for (let i = 0; i < 230; i++) {
-      const a = rand() * Math.PI * 2;
-      const r = Math.sqrt(rand()) * 108;
-      const light = 26 + rand() * 24;
-      c.fillStyle = `hsl(${66 + rand() * 24} ${24 + rand() * 16}% ${light}%)`;
-      c.beginPath();
-      c.ellipse(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, 6 + rand() * 7, 3 + rand() * 3, rand() * Math.PI, 0, Math.PI * 2);
-      c.fill();
-    }
-  }, 5);
-
-/** 아래로 처진 침엽수 가지 */
-const needles = () =>
-  sprite((c, rand) => {
-    c.lineCap = 'round';
-    for (let i = 0; i < 620; i++) {
-      const t = rand();
-      const x = 128 + (rand() < 0.5 ? -1 : 1) * t * 112;
-      const y = 70 + t * 70 + rand() * 30;
-      c.strokeStyle = `hsl(${96 + rand() * 28} ${22 + rand() * 16}% ${17 + rand() * 20}%)`;
-      c.lineWidth = 2.5;
-      c.beginPath();
-      c.moveTo(x, y);
-      c.lineTo(x + (rand() - 0.5) * 34, y + 14 + rand() * 40 * (1.1 - t));
-      c.stroke();
-    }
-  }, 9);
 
 const blades = () =>
   sprite((c, rand) => {
@@ -115,75 +84,14 @@ class Cards {
   }
 }
 
-/** 둥근 수관. blobs = [x, y, z, 반지름] */
-function crown(blobs: number[][], perBlob: number, size: number, seed: number): THREE.BufferGeometry {
-  const rand = random(seed);
-  const cards = new Cards();
-  const v = new THREE.Vector3();
-  const right = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  for (const [x, y, z, r] of blobs) {
-    for (let i = 0; i < perBlob; i++) {
-      v.set(rand() - 0.5, rand() - 0.42, rand() - 0.5).normalize();
-      const depth = 0.55 + rand() * 0.45;
-      const normal = v.clone().setY(v.y + 0.35).normalize();
-      right.set(rand() - 0.5, rand() - 0.5, rand() - 0.5).cross(v).normalize();
-      up.crossVectors(v, right).normalize();
-      const s = size * r * (0.75 + rand() * 0.5);
-      const shade = (0.4 + 0.6 * depth) * (0.62 + 0.38 * Math.max(0, v.y + 0.5));
-      cards.add(new THREE.Vector3(x, y, z).addScaledVector(v, r * depth), right.multiplyScalar(s), up.multiplyScalar(s), normal, shade);
-    }
-  }
-  return cards.build();
-}
-
-function pineCrown(): THREE.BufferGeometry {
-  const rand = random(77);
-  const cards = new Cards();
-  for (let layer = 0; layer < 9; layer++) {
-    const t = layer / 8;
-    const reach = 0.26 * (1 - t) + 0.035;
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + layer * 0.7 + rand() * 0.4;
-      const out = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-      const side = new THREE.Vector3(-out.z, 0, out.x);
-      const at = out.clone().multiplyScalar(reach * 0.55).setY(0.2 + t * 0.74);
-      const up = out.clone().multiplyScalar(-reach * 0.6).setY(reach * 0.42 + 0.02);
-      cards.add(at, side.multiplyScalar(reach * 0.85), up, out.clone().setY(0.5).normalize(), 0.7 + t * 0.3);
-    }
-  }
-  return cards.build();
-}
-
-function trunk(height: number, radius: number): Plant {
-  const geometry = new THREE.CylinderGeometry(radius * 0.45, radius, height, 7, 3);
-  geometry.translate(0, height / 2 - 0.03, 0);
-  return { geometry, material: new THREE.MeshStandardMaterial({ color: 0x5b4a3b, roughness: 1 }) };
-}
-
-/** 높이 1을 기준으로 만든 식물들 (심을 때 배율로 키운다) */
-export function plantKinds(): Record<'oak' | 'pine' | 'bush' | 'grass', Plant[]> {
-  const leaf = leafMaterial(leaves());
+/** 높이 1을 기준으로 만든 풀 (심을 때 배율로 키운다) */
+export function grassTuft(): Plant[] {
   const tuft = new Cards();
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI;
     tuft.add(new THREE.Vector3(0, 0.42, 0), new THREE.Vector3(Math.cos(a) * 0.6, 0, Math.sin(a) * 0.6), new THREE.Vector3(0, 0.5, 0), new THREE.Vector3(0, 1, 0), 0.95);
   }
-  return {
-    oak: [
-      trunk(0.6, 0.045),
-      {
-        geometry: crown(
-          [[0, 0.68, 0, 0.3], [0.24, 0.56, 0.06, 0.2], [-0.23, 0.58, -0.08, 0.21], [0.03, 0.55, 0.25, 0.19], [-0.05, 0.57, -0.25, 0.19]],
-          64, 0.27, 3,
-        ),
-        material: leaf,
-      },
-    ],
-    pine: [trunk(0.8, 0.028), { geometry: pineCrown(), material: leafMaterial(needles()) }],
-    bush: [{ geometry: crown([[0, 0.3, 0, 0.42], [0.35, 0.2, 0.15, 0.3], [-0.3, 0.2, -0.2, 0.32]], 30, 0.34, 8), material: leaf }],
-    grass: [{ geometry: tuft.build(), material: leafMaterial(blades()) }],
-  };
+  return [{ geometry: tuft.build(), material: leafMaterial(blades()) }];
 }
 
 const CHUNK = 170;

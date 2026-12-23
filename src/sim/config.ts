@@ -24,8 +24,23 @@ export const CONFIG = {
   /** Intelligent Driver Model 파라미터 */
   idm: { a: 1.6, b: 3.0, T: 1.1, s0: 2.5, delta: 4, maxBrake: 9 },
 
-  laneChangeDuration: 1.0, // 시각적 차선 이동 시간
-  laneChangeCooldown: 2.0,
+  /** 차선 변경: 깜빡이를 켜고 signal초 뒤 움직이기 시작해 duration초에 걸쳐 옮겨 간다 */
+  laneChange: {
+    signal: 0.5,
+    duration: 4.0,
+    /** 이 속도(m/s)보다 느리면 옆으로도 그만큼 천천히 움직인다 */
+    fullSpeed: 8,
+    minRate: 0.5,
+    /** 다 옮긴 뒤 다음 차선 변경까지 쉬는 시간 */
+    rest: 1.0,
+    /** 원래 차선에서 차체가 완전히 빠지는 지점 (차선 폭 대비) */
+    clear: 0.7,
+    /** 출구까지 차선 하나당 이 시간(s)보다 적게 남으면 서둘러 옮긴다 */
+    hurryBelow: 9,
+    hurryDuration: 3.0,
+    /** 곧 되돌아와야 하는 왼쪽 이동은 하지 않는다: 새 차선에서 최소 이만큼(m) 달릴 수 있어야 옮긴다 */
+    worthwhile: 350,
+  },
   safety: { minGap: 1.5, frontHeadway: 0.4, backHeadway: 0.6 },
 
   v2v: {

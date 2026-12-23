@@ -1,6 +1,7 @@
 import { ALL_LANES, CONFIG, type DriveLane } from './config';
 import { computeAccel, decideLane, laneForRemaining } from './agent';
 import type { BroadcastEvent, Car, ConstructionZone, SimStats } from './types';
+import { leavingLane, stepLaneChange } from './laneChange';
 import { V2VNetwork } from './v2v';
 
 interface SpawnSpec {
@@ -138,13 +139,10 @@ export class World {
     for (const c of this.cars) c.a = computeAccel(c, this);
 
     // 5) 적분
-    const maxLateral = dt / CONFIG.laneChangeDuration;
     for (const c of this.cars) {
       c.v = Math.max(0, c.v + c.a * dt);
       c.x += c.v * dt;
-      c.laneChangeCooldown = Math.max(0, c.laneChangeCooldown - dt);
-      const dy = c.lane - c.laneY;
-      c.laneY += Math.abs(dy) <= maxLateral ? dy : Math.sign(dy) * maxLateral;
+      stepLaneChange(c, dt);
     }
     this.enforceNoOverlap();
 
@@ -155,7 +153,7 @@ export class World {
   /** 수치 오차로 인한 겹침 방지용 안전망 */
   private enforceNoOverlap(): void {
     for (const lane of ALL_LANES) {
-      const inLane = this.cars.filter((c) => c.lane === lane).sort((p, q) => q.x - p.x);
+      const inLane = this.cars.filter((c) => c.lane === lane || leavingLane(c) === lane).sort((p, q) => q.x - p.x);
       for (let i = 1; i < inLane.length; i++) {
         const lead = inLane[i - 1];
         const f = inLane[i];
@@ -236,8 +234,10 @@ export class World {
     const used = new Set<DriveLane>();
     for (const spec of this.queue) {
       // 목표 차선 입구가 막혀 있으면 인접 차선으로 진입 (진입 후 목표 차선으로 이동)
+      // 가까운 출구로 나갈 차는 1차선으로 들어가면 제때 못 나오므로 2·3차선 자리가 날 때까지 기다린다
+      const nearExit = spec.exitIndex >= 0 && spec.destination <= CONFIG.construction.exitLane3Distance;
       const candidates = [spec.lane, spec.lane - 1, spec.lane + 1].filter(
-        (l): l is DriveLane => l >= 1 && l <= 3,
+        (l): l is DriveLane => l >= (nearExit ? 2 : 1) && l <= 3,
       );
       let lane: DriveLane | null = null;
       let last: ReturnType<typeof this.net.lastIn> = null;
@@ -260,6 +260,11 @@ export class World {
         x: 0,
         lane,
         laneY: lane,
+        fromLane: lane,
+        shift: 1,
+        shiftTime: CONFIG.laneChange.duration,
+        sideV: 0,
+        signalTime: 0,
         v,
         a: 0,
         v0: spec.v0,

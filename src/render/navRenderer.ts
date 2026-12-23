@@ -1,5 +1,6 @@
 import { CONFIG } from '../sim/config';
 import { shoulderSegment } from '../sim/emergency';
+import { plannedLaneY } from '../sim/laneChange';
 import type { Car } from '../sim/types';
 import type { World } from '../sim/world';
 import { CHUNK, RAMP_LENGTH, exitRoad, mapWorld, rampPoint, roadX } from './mapWorld';
@@ -253,13 +254,11 @@ export function renderNav(
 function drawRoute(ctx: CanvasRenderingContext2D, ego: Car, color: string, width: number, traffic: Traffic | null): void {
   const exit = ego.exitIndex >= 0 ? CONFIG.exits[ego.exitIndex] : null;
   const start = ego.x - CONFIG.car.length / 2;
-  const from = lateral(ego.laneY);
   const last = exit ? exit.x - 20 : CONFIG.roadLength + 900;
   const approach = exit ? lateral(3) : lateral(ego.targetLane);
   const points: { p: [number, number]; color: string }[] = [];
   for (let d = start; d < last; d += 10) {
-    const t = Math.min(1, (d - start) / 50);
-    let x = mix(from, lateral(ego.targetLane), t * t * (3 - 2 * t));
+    let x = lateral(plannedLaneY(ego, d - start));
     const k = Math.min(1, Math.max(0, 1 - (last - d) / 200)); // 출구 전에는 3차선으로 모인다
     x = mix(x, approach, k);
     if (exit) x = mix(x, rampX(0), Math.min(1, Math.max(0, 1 - (last - d) / 60)));

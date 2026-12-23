@@ -9,7 +9,7 @@ import { runScenario, type Result, type Scenario } from './bench-lib';
 const RATE = Number(process.env.RATE ?? 60);
 const SEEDS = [1, 2, 3, 4, 5];
 
-const scenarios: Scenario[] = [
+const all: Scenario[] = [
   { name: '공사 없음 (기준)', zoneLane: null, diversion: false, v2v: true },
   { name: '1차선 공사 / 비상차선 OFF', zoneLane: 1, diversion: false, v2v: true },
   { name: '1차선 공사 / 비상차선 ON', zoneLane: 1, diversion: true, v2v: true },
@@ -19,6 +19,10 @@ const scenarios: Scenario[] = [
   { name: '2차선 공사 / 비상차선 ON / V2V OFF', zoneLane: 2, diversion: true, v2v: false },
   { name: '3차선 공사 (2차선 합류)', zoneLane: 3, diversion: true, v2v: true },
 ];
+
+/** ONLY=0,3 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있다 */
+const only = process.env.ONLY?.split(',').map(Number);
+const scenarios = only ? all.filter((_, i) => only.includes(i)) : all;
 
 console.log(
   `분당 ${RATE}대 · 시드 ${SEEDS.length}개 평균 · 공사 시작 60s, 측정 구간 120~300s` +
@@ -42,7 +46,7 @@ for (const { sc, rs } of results) {
 console.log('\n[안전·규칙 검사 — 모두 0이어야 정상]');
 for (const { sc, rs } of results) {
   console.log(
-    `${sc.name}: 겹침=${sum(rs, (r) => r.overlaps)} 공사구간진입=${sum(rs, (r) => r.zoneIntrusions)} ` +
+    `${sc.name}: 겹침=${sum(rs, (r) => r.overlaps)} 차체접촉=${sum(rs, (r) => r.bodyHits)} 공사구간스침=${sum(rs, (r) => r.zoneScrapes)} 공사구간진입=${sum(rs, (r) => r.zoneIntrusions)} ` +
       `2차선이상한번에건넘=${sum(rs, (r) => r.laneJumps)} 우측비상차선사용=${sum(rs, (r) => r.lane4Uses)} ` +
       `비상차선규칙위반=${sum(rs, (r) => r.shoulderViolations)} 재합류지점전_1차선복귀=${sum(rs, (r) => r.earlyRejoin)}`,
   );

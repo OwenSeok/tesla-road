@@ -1,5 +1,6 @@
 import { CONFIG, type DriveLane, type LaneId } from './config';
 import { shoulderSegment } from './emergency';
+import { inHurry, leavingLane, startLaneChange } from './laneChange';
 import type { Car } from './types';
 import type { World } from './world';
 
@@ -125,17 +126,21 @@ export function isLaneChangeSafe(car: Car, lane: LaneId, world: World): boolean 
 
 /** 차선 결정 단계: 목표 차선 계산 → 안전하면 한 칸 이동, 아니면 깜빡이(의도) 송신 */
 export function decideLane(car: Car, world: World): void {
-  const target = desiredLane(car, world);
+  let target = desiredLane(car, world);
+  // 왼쪽으로 갔다가 곧바로 되돌아올 거리라면 지금 차선에 머문다
+  if (!car.knownZone && target >= 1 && target < car.lane) {
+    const limit = target === 1 ? CONFIG.lane1MinRemaining : CONFIG.lane2MinRemaining;
+    if (car.destination - car.x < limit + CONFIG.laneChange.worthwhile) target = car.lane;
+  }
   car.targetLane = target;
   car.intentLane = null;
 
   if (car.lane === target) return;
   const next = clampLane(car.lane + Math.sign(target - car.lane));
-  const settled = Math.abs(car.laneY - car.lane) < 0.05;
+  if (car.shift < 1 || car.laneChangeCooldown > 0) return; // 앞선 차선 변경부터 마친다
 
-  if (settled && car.laneChangeCooldown <= 0 && isLaneChangeSafe(car, next, world)) {
-    car.lane = next;
-    car.laneChangeCooldown = CONFIG.laneChangeCooldown;
+  if ((car.signalTime >= CONFIG.laneChange.signal || inHurry(car)) && isLaneChangeSafe(car, next, world)) {
+    startLaneChange(car, next);
   } else {
     car.intentLane = next;
   }
@@ -162,6 +167,13 @@ export function computeAccel(car: Car, world: World): number {
     gap = leader.x - car.x - CAR.length;
     leadV = leader.v;
   }
+  // 차선을 옮기는 중에는 원래 차선의 앞차도 함께 본다
+  const leaving = leavingLane(car);
+  const oldLeader = leaving === null ? null : net.leaderIn(leaving, car.x + 0.001, car.id);
+  if (oldLeader && oldLeader.x - car.x - CAR.length < gap) {
+    gap = oldLeader.x - car.x - CAR.length;
+    leadV = oldLeader.v;
+  }
 
   const zone = world.zone;
   const seg = zone ? shoulderSegment(zone, world) : null;
@@ -173,7 +185,7 @@ export function computeAccel(car: Car, world: World): number {
       if (limit !== null) v0 = Math.min(v0, limit);
     }
     // 공사 차선에 있으면 구간 시작점이 정지 장애물 (차량 센서로 항상 감지)
-    if (car.lane === zone.lane && car.x < zone.start) {
+    if ((car.lane === zone.lane || leaving === zone.lane) && car.x < zone.start) {
       const g = zone.start - car.x - 1;
       if (g < gap) {
         gap = g;
@@ -183,7 +195,7 @@ export function computeAccel(car: Car, world: World): number {
   }
 
   // 비상차선은 합류 구간 끝에서 끝난다 (끝 지점이 정지 장애물)
-  if (car.lane === 0 && seg) {
+  if ((car.lane === 0 || leaving === 0) && seg) {
     const g = Math.max(seg.end - car.x - 1, 0.1);
     if (g < gap) {
       gap = g;

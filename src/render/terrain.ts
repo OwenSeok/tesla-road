@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CONFIG } from '../sim/config';
 import { groundMaterial } from './groundMaterial';
-import { plant, plantKinds, type Spot } from './plants';
+import { grassTuft, plant, type Spot } from './plants';
+import { BROADLEAVES, BUSHES, Grove, PINES, type GroveOptions } from './trees';
 
 /**
  * 산길 지형. 시뮬레이션의 도로는 1차원(x)이므로, 화면에서만 도로를 구불구불하게 휘어 그린다.
@@ -205,18 +206,42 @@ function boulders(side: Side, count: number, seed: number): THREE.Group {
   );
 }
 
-export function buildTerrain(): THREE.Group {
+export interface Terrain {
+  group: THREE.Group;
+  /** 카메라가 움직일 때마다 불러 나무의 자세한 정도를 맞춘다 */
+  update(camera: THREE.PerspectiveCamera): void;
+}
+
+export function buildTerrain(): Terrain {
   const group = new THREE.Group();
-  const { oak, pine, bush, grass } = plantKinds();
+  const trees = {
+    details: [{ leaves: 2600, wood: 6000 }, { leaves: 420, wood: 420 }, { leaves: 60, wood: 90 }],
+    ranges: [48, 135],
+    height: 1,
+  } satisfies Partial<GroveOptions>;
+  const groves = [
+    new Grove({
+      ...trees, kinds: BROADLEAVES, seed: 1,
+      spots: [...spots(RIGHT, 420, [3.4, 8], [4, 10], 0.5, 21), ...spots(LEFT, 1000, [1.8, 8], [5, 12], 0.6, 33)],
+    }),
+    new Grove({
+      ...trees, kinds: PINES, seed: 2,
+      spots: [...spots(RIGHT, 420, [3.6, 8], [7, 17], 0.45, 44), ...spots(LEFT, 800, [2.2, 8], [7, 17], 0.55, 45)],
+    }),
+    new Grove({
+      kinds: BUSHES, seed: 3, height: 0.8,
+      details: [{ leaves: 700, wood: 900 }, { leaves: 150, wood: 120 }, { leaves: 26, wood: 0 }],
+      ranges: [32, 90],
+      spots: [...spots(RIGHT, 2600, [1, 7], [0.6, 2.6], 0.22, 51), ...spots(LEFT, 2400, [0.9, 7], [0.8, 3], 0.4, 52)],
+    }),
+  ];
   group.add(
     slopeMesh(RIGHT),
     slopeMesh(LEFT),
-    plant(oak, [...spots(RIGHT, 420, [3.4, 8], [4, 10], 0.5, 21), ...spots(LEFT, 1000, [1.8, 8], [5, 12], 0.6, 33)], 1, true),
-    plant(pine, [...spots(RIGHT, 420, [3.6, 8], [7, 17], 0.45, 44), ...spots(LEFT, 800, [2.2, 8], [7, 17], 0.55, 45)], 2, true),
-    plant(bush, [...spots(RIGHT, 2600, [1, 7], [0.6, 2.6], 0.22, 51), ...spots(LEFT, 2400, [0.9, 7], [0.8, 3], 0.4, 52)], 3, true),
-    plant(grass, [...spots(RIGHT, 4200, [0.25, 3], [0.4, 1.1], 0.4, 61), ...spots(LEFT, 5200, [0.15, 3], [0.4, 1.2], 0.45, 62)], 4, false),
+    ...groves.map((g) => g.group),
+    plant(grassTuft(), [...spots(RIGHT, 4200, [0.25, 3], [0.4, 1.1], 0.4, 61), ...spots(LEFT, 5200, [0.15, 3], [0.4, 1.2], 0.45, 62)], 4, false),
     boulders(RIGHT, 520, 71),
     boulders(LEFT, 300, 72),
   );
-  return group;
+  return { group, update: (camera) => groves.forEach((g) => g.update(camera)) };
 }

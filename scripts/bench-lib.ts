@@ -17,6 +17,10 @@ export interface Result {
   missed: number;
   maxOnShoulder: number;
   overlaps: number;
+  /** 화면에 보이는 차체가 서로 닿은 횟수 (차선 변경 중 포함) */
+  bodyHits: number;
+  /** 차선 변경 중 차체가 공사 구간을 스친 차 */
+  zoneScrapes: number;
   zoneIntrusions: number;
   lane4Uses: number;
   shoulderViolations: number;
@@ -41,6 +45,7 @@ function mulberry32(seed: number): () => number {
 }
 
 const DT = 1 / 60;
+const LANE_M = 3.6;
 const TOTAL = 300;
 const ZONE_AT = 60;
 const WINDOW_START = 120;
@@ -63,6 +68,8 @@ export function runScenario(sc: Scenario, rate: number, seed: number): Result {
     const shoulderBad = new Set<number>();
     const prevLane = new Map<number, number>();
     let overlaps = 0;
+    let bodyHits = 0;
+    const scrapes = new Set<number>();
     let maxOnShoulder = 0;
     let laneJumps = 0;
     let earlyRejoin = 0;
@@ -91,8 +98,16 @@ export function runScenario(sc: Scenario, rate: number, seed: number): Result {
         }
       }
 
+      const byX = [...w.cars].sort((a, b) => a.x - b.x);
+      for (let k = 0; k < byX.length; k++) {
+        for (let n = k + 1; n < byX.length && byX[n].x - byX[k].x < CONFIG.car.length - 0.01; n++) {
+          if (Math.abs(byX[n].laneY - byX[k].laneY) * LANE_M < CONFIG.car.width) bodyHits++;
+        }
+      }
+
       let onShoulder = 0;
       for (const c of w.cars) {
+        if (z && !pre.has(c.id) && c.x > z.start && c.x - CONFIG.car.length < z.end && Math.abs(c.laneY - z.lane) < 0.6) scrapes.add(c.id);
         if (z && c.lane === z.lane && c.x > z.start && c.x < z.end && !pre.has(c.id)) {
           intruders.add(c.id);
         }
@@ -132,6 +147,8 @@ export function runScenario(sc: Scenario, rate: number, seed: number): Result {
       missed: w.missed,
       maxOnShoulder,
       overlaps,
+      bodyHits,
+      zoneScrapes: scrapes.size,
       zoneIntrusions: intruders.size,
       lane4Uses: lane4.size,
       shoulderViolations: shoulderBad.size,
