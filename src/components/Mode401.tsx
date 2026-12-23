@@ -3,6 +3,8 @@ import { Corridor, type Fleet } from '../sim401/engine';
 import { PRESETS } from '../sim401/presets';
 import { INTERCHANGES, ROAD, entryX, exitX } from '../sim401/road';
 import results from '../sim401/results.json';
+import { nearest, spot } from '../sim401/geo';
+import { drawMap, fit, type Camera } from '../sim401/mapView';
 import { speedColor } from '../sim401/speedColor';
 import { Why401 } from './Why401';
 import './Mode401.css';
@@ -25,9 +27,8 @@ const FLEETS: { id: Fleet; title: string; sub: string }[] = [
 const RATES = [1, 5, 20];
 /** 정체가 자리 잡을 때까지 미리 돌리는 시간 (s) */
 const WARM = 45 * 60;
-/** 확대 화면에 담는 도로 길이 (m) */
-const WINDOW = 900;
-const BIN = 200;
+/** 차로 화면에 담는 도로 길이 (m): 좁은 화면에서는 짧게 */
+const windowFor = (width: number) => Math.max(400, Math.min(900, width * 1.1));
 
 interface Live {
   speed: number;
@@ -44,7 +45,7 @@ function liveOf(c: Corridor): Live {
   return { speed: n ? sum / n : 0, jam: c.jamKm() };
 }
 
-function draw(canvas: HTMLCanvasElement, c: Corridor, focus: number, ahead: number): void {
+function drawLanes(canvas: HTMLCanvasElement, c: Corridor, focus: number, WINDOW: number, ahead: number): void {
   const dpr = window.devicePixelRatio || 1;
   const W = canvas.clientWidth;
   const H = canvas.clientHeight;
@@ -57,36 +58,9 @@ function draw(canvas: HTMLCanvasElement, c: Corridor, focus: number, ahead: numb
   ctx.clearRect(0, 0, W, H);
   ctx.font = '11px system-ui, "Malgun Gothic", sans-serif';
 
-  // 전체 구간: 200m마다 평균 속도 색
-  const px = (x: number) => (x / ROAD.length) * W;
-  const top = 26;
-  const p = c.profile(BIN);
-  p.forEach((v, i) => {
-    ctx.fillStyle = speedColor(v);
-    ctx.fillRect(px(i * BIN), top, px(BIN) + 0.7, 12);
-  });
-  ctx.textBaseline = 'alphabetic';
-  // 넓은 이름이 겹치면 큰 나들목을 남긴다
-  const order = [...INTERCHANGES].sort((a, b) => b.share - a.share);
-  const placed: [number, number][] = [];
-  for (const it of order) {
-    const label = it.name.replace(/ (Rd|Ave|St)$/, '');
-    const w = ctx.measureText(label).width;
-    const l = Math.max(0, Math.min(W - w, px(it.x) - w / 2));
-    if (placed.some(([a, b]) => l < b + 8 && l + w > a - 8)) continue;
-    placed.push([l, l + w]);
-    ctx.fillStyle = 'rgba(255,255,255,0.72)';
-    ctx.fillText(label, l, 16);
-  }
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
-  for (const it of INTERCHANGES) ctx.fillRect(px(it.x) - 0.5, top - 5, 1, 5);
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(px(focus), top - 3, Math.max(8, px(WINDOW)), 18);
-
   // 확대: 차로와 차
-  const y0 = top + 30;
-  const laneH = Math.min(30, (H - y0 - 6) / 4);
+  const y0 = 4;
+  const laneH = Math.min(30, (H - y0 - 18) / 4);
   const zx = (x: number) => ((x - focus) / WINDOW) * W;
   ctx.fillStyle = '#2a2d33';
   ctx.fillRect(0, y0, W, laneH * 3);
@@ -144,6 +118,10 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
   const [warm, setWarm] = useState(0);
   const [live, setLive] = useState<Record<Fleet, Live> | null>(null);
   const canvases = useRef<Partial<Record<Fleet, HTMLCanvasElement | null>>>({});
+  const maps = useRef<Partial<Record<Fleet, HTMLCanvasElement | null>>>({});
+  /** 두 지도가 함께 움직인다. null = 전체 보기 */
+  const cam = useRef<Camera | null>(null);
+  const [zoomed, setZoomed] = useState(false);
   const rateRef = useRef(rate);
   rateRef.current = rate;
   const focusRef = useRef(INTERCHANGES[4].x - 150);
@@ -182,7 +160,10 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
       }
       FLEETS.forEach((f, i) => {
         const el = canvases.current[f.id];
-        if (el && el.clientWidth) draw(el, sims[i], focusRef.current, sims[1].time < WARM ? 0 : acc);
+        const map = maps.current[f.id];
+        const ahead = sims[1].time < WARM ? 0 : acc;
+        if (el && el.clientWidth) drawLanes(el, sims[i], focusRef.current, windowFor(el.clientWidth), ahead);
+        if (map && map.clientWidth) drawMap(map, sims[i], cam.current ?? fit(map.clientWidth, map.clientHeight), focusRef.current, windowFor(map.clientWidth), ahead);
       });
       raf = requestAnimationFrame(frame);
     };
@@ -196,11 +177,61 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
   const r = RESULTS[preset.demand];
   const saved = r.human.trip - r.tesla.trip;
   const pct = Math.round((saved / r.human.trip) * 100);
-  const moveTo = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const camera = () => {
+    const el = maps.current.human!;
+    return { el, base: fit(el.clientWidth, el.clientHeight), now: cam.current ?? fit(el.clientWidth, el.clientHeight) };
+  };
+  /** 화면의 한 점을 붙잡고 확대·축소한다 */
+  const zoomBy = (k: number, px?: number, py?: number) => {
+    const { el, base, now } = camera();
+    const z = Math.min(3, now.z * k);
+    if (z <= base.z * 1.02) {
+      cam.current = null;
+      setZoomed(false);
+      return;
+    }
+    // 버튼으로 확대하면 보고 있는 구간으로 들어간다
+    const at = spot(focusRef.current + windowFor(el.clientWidth) / 2);
+    const dx = px === undefined ? 0 : px - el.clientWidth / 2;
+    const dy = py === undefined ? 0 : el.clientHeight / 2 - py;
+    const hold = px === undefined && !cam.current ? { x: at.x, y: at.y } : { x: now.x + dx / now.z, y: now.y + dy / now.z };
+    cam.current = { x: hold.x - dx / z, y: hold.y - dy / z, z };
+    setZoomed(true);
+  };
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const moved = useRef(0);
+  const mapDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!fingers.current.size) moved.current = 0;
+    fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  };
+  const mapMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const old = fingers.current.get(e.pointerId);
+    if (!old) return;
+    const [dx, dy] = [e.clientX - old.x, e.clientY - old.y];
+    moved.current += Math.hypot(dx, dy);
+    const other = [...fingers.current].find(([id]) => id !== e.pointerId)?.[1];
+    if (other) {
+      const box = e.currentTarget.getBoundingClientRect();
+      const before = Math.hypot(old.x - other.x, old.y - other.y);
+      const after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+      if (before > 10) zoomBy(after / before, (e.clientX + other.x) / 2 - box.left, (e.clientY + other.y) / 2 - box.top);
+    } else if (cam.current) {
+      cam.current = { ...cam.current, x: cam.current.x - dx / cam.current.z, y: cam.current.y + dy / cam.current.z };
+    }
+    fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  };
+  const mapUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const tap = fingers.current.size === 1 && moved.current < 8 && e.type === 'pointerup';
+    fingers.current.delete(e.pointerId);
+    if (!tap) return;
+    // 도로를 누르면 그 구간의 차로를 아래에 보여 준다
+    const { el, now } = camera();
     const box = e.currentTarget.getBoundingClientRect();
-    if (e.clientY - box.top > 48 || (e.type === 'pointermove' && !e.buttons)) return;
-    const x = ((e.clientX - box.left) / box.width) * ROAD.length - WINDOW / 2;
-    focusRef.current = Math.max(0, Math.min(ROAD.length - WINDOW, x));
+    const hit = nearest(now.x + (e.clientX - box.left - el.clientWidth / 2) / now.z, now.y - (e.clientY - box.top - el.clientHeight / 2) / now.z);
+    if (hit.distance * now.z > 60) return;
+    const w = windowFor(el.clientWidth);
+    focusRef.current = Math.max(0, Math.min(ROAD.length - w, hit.x - w / 2));
   };
 
   return (
@@ -261,22 +292,43 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
         <small>시뮬레이션 {r.human.runs}회 평균. 아래는 그중 한 번을 실시간으로 보여줘요.</small>
       </section>
 
-      {FLEETS.map((f) => (
-        <section key={f.id} className={`m401-road ${f.id}`}>
-          <div className="m401-title">
-            <h2>{f.title}</h2>
-            <span>{f.sub}</span>
-            {live && (
-              <b>
-                지금 {Math.round(live[f.id].speed)}km/h{live[f.id].jam > 0 && ` · 정체 ${live[f.id].jam.toFixed(1)}km`}
-              </b>
-            )}
-          </div>
-          <canvas ref={(el) => (canvases.current[f.id] = el)} onPointerDown={moveTo} onPointerMove={moveTo} />
-          {warm < 1 && <div className="m401-warm">교통 상황을 만드는 중 {Math.round(warm * 100)}%</div>}
-        </section>
-      ))}
-      <p className="m401-hint">위쪽 색 띠를 누르거나 끌면 그 구간을 확대해서 볼 수 있어요. 초록은 원활, 빨강은 정체예요.</p>
+      <div className="m401-roads">
+        {FLEETS.map((f) => (
+          <section key={f.id} className={`m401-road ${f.id}`}>
+            <div className="m401-title">
+              <h2>{f.title}</h2>
+              <span>{f.sub}</span>
+              <b>{live ? `지금 ${Math.round(live[f.id].speed)}km/h${live[f.id].jam > 0 ? ` · 정체 ${live[f.id].jam.toFixed(1)}km` : ''}` : '\u00a0'}</b>
+            </div>
+            <div className="m401-map">
+              <canvas
+                ref={(el) => (maps.current[f.id] = el)}
+                role="img"
+                aria-label={`${f.title} 지도`}
+                style={{ touchAction: zoomed ? 'none' : 'pan-y' }}
+                onPointerDown={mapDown}
+                onPointerMove={mapMove}
+                onPointerUp={mapUp}
+                onPointerCancel={mapUp}
+                onDoubleClick={(e) => {
+                  const box = e.currentTarget.getBoundingClientRect();
+                  zoomBy(2.5, e.clientX - box.left, e.clientY - box.top);
+                }}
+              />
+              <div className="m401-zoom">
+                <button onClick={() => zoomBy(2.5)} aria-label="확대">＋</button>
+                <button onClick={() => zoomBy(0.4)} aria-label="축소" disabled={!zoomed}>－</button>
+              </div>
+              <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+                © OpenStreetMap contributors
+              </a>
+              {warm < 1 && <div className="m401-warm">교통 상황을 만드는 중 {Math.round(warm * 100)}%</div>}
+            </div>
+            <canvas className="m401-lanes" ref={(el) => (canvases.current[f.id] = el)} role="img" aria-label={`${f.title} 차로 확대`} />
+          </section>
+        ))}
+      </div>
+      <p className="m401-hint">지도에서 401을 누르면 흰 테두리 구간의 차로가 아래에 보여요. 확대하면 차가 한 대씩 보여요. 초록은 원활, 빨강은 정체예요.</p>
 
       <Why401 />
 
@@ -290,7 +342,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
         <ul>
           <li>테슬라 로드 쪽은 모든 차량이 테슬라이고 V2V로 연결됐다고 가정했어요. 지금 판매되는 기능이 아닌 콘셉트예요.</li>
           <li>두 도로의 교통량, 앞차와의 간격, 희망 속도, 트럭 비율(10%)은 같아요. 차이는 반응 지연과 V2V 협력뿐이에요.</li>
-          <li>실제 401은 급행과 일반 차로가 나뉜 12~16차로예요. 여기서는 한 방향 3차로로 단순하게 만들었어요.</li>
+          <li>실제 401은 급행과 일반 차로가 나뉜 12~16차로예요. 지도의 도로 모양과 나들목 위치는 실제지만, 차는 한 방향 3차로로 단순하게 달려요.</li>
           <li>교통량은 러시아워의 평균 속도가 약 50km/h가 되도록 맞췄고, 나들목별 드나드는 차의 비율은 가정값이에요.</li>
         </ul>
       </section>
