@@ -4,9 +4,10 @@
  * x는 Hwy 427 교차점으로부터 급행 본선을 따라 잰 거리(m).
  *
  * 도로(road)마다 차로 칸(slot)이 있고, 칸마다 열려 있는 구간(Seg)이 있다. 칸 번호는 왼쪽부터 센다.
- *   M = 갈라지기 전 본선, E = 급행, C = 일반, 나머지는 급행 ↔ 일반 연결로
+ *   M = 갈라지기 전 본선, E = 급행, C = 일반, EC·CE = 급행 ↔ 일반 연결로, R0~ = 진입로 (RAMPS 순서)
  */
-export type RoadId = 'M' | 'E' | 'C' | 'EC1' | 'CE1' | 'EC2' | 'CE2';
+export type RoadId = 'M' | 'E' | 'C' | 'EC1' | 'CE1' | 'EC2' | 'CE2' | `R${number}`;
+export const isRamp = (road: RoadId): road is `R${number}` => road[0] === 'R';
 
 export const ROAD = { length: 18400, split: 3933, limit: 100 / 3.6 };
 
@@ -22,6 +23,8 @@ export interface Seg {
   dir: 1 | -1;
   /** jump일 때 이어지는 차로 */
   next?: [RoadId, number];
+  /** 진입로의 제한 속도 (m/s) */
+  limit?: number;
 }
 const s = (road: RoadId, slot: number, from: number, to: number, end: End, dir: 1 | -1 = -1, next?: [RoadId, number]): Seg => ({ road, slot, from, to, end, dir, next });
 const SP = ROAD.split;
@@ -97,8 +100,12 @@ export interface Portal {
   road: RoadId;
   x: number;
   slots: number[];
-  /** 들어올 때 속도 (m/s) */
+  /** 진입로를 달리는 속도와 초입에 들어서는 속도 (m/s) */
   v: number;
+  start: number;
+  /** 진입로의 실제 길이(m)와 차로 수. 끝(x)에서 slots로 이어진다 */
+  length: number;
+  lanes: number;
   /** 두 진입로 중 이쪽으로 들어오는 비율 */
   share: number;
 }
@@ -111,7 +118,8 @@ export interface Interchange {
   offs: { road: RoadId; x: number; slots: number[] }[];
   ons: Portal[];
 }
-const on = (road: RoadId, x: number, slots: number[], share = 1, v = 20): Portal => ({ road, x, slots, share, v });
+/** 일반 도로에서는 50km/h로 꺾어 들어와 72km/h까지, 다른 고속도로에서는 90km/h로 온다 (가정값) */
+const on = (road: RoadId, x: number, slots: number[], length: number, share = 1, v = 20): Portal => ({ road, x, slots, share, v, start: v > 20 ? v : 14, length, lanes: slots.length });
 
 /**
  * 나들목별 교통량은 공개 자료를 찾지 못해 정한 가정값이다. 다만 합계는 공개된 값에 맞춘다:
@@ -119,19 +127,25 @@ const on = (road: RoadId, x: number, slots: number[], share = 1, v = 20): Portal
  */
 export const START_FLOW = 5600;
 export const INTERCHANGES: Interchange[] = [
-  { name: 'Hwy 427', x: 0, off: 0, on: 3200, offs: [], ons: [on('M', 775, [4], 0.12), on('M', 1292, [4, 5, 6], 0.88, 25)] },
-  { name: 'Dixon Rd', x: 2700, off: 500, on: 900, offs: [{ road: 'M', x: 2267, slots: [5] }], ons: [on('M', 2865, [5], 0.7), on('M', 3415, [5], 0.3)] },
-  { name: 'Hwy 409', x: 4463, off: 0, on: 3800, offs: [], ons: [on('E', 4984, [3, 4], 0.5, 25), on('C', 5007, [3, 4], 0.5, 25)] },
-  { name: 'Islington Ave', x: 5066, off: 300, on: 900, offs: [{ road: 'C', x: 4654, slots: [3] }], ons: [on('C', 5431, [4, 5])] },
-  { name: 'Weston Rd', x: 6446, off: 500, on: 1000, offs: [{ road: 'C', x: 5981, slots: [4] }], ons: [on('C', 6457, [4], 0.6), on('C', 6813, [5], 0.4)] },
-  { name: 'Hwy 400', x: 7841, off: 3200, on: 2900, offs: [{ road: 'E', x: 7135, slots: [3] }, { road: 'C', x: 7090, slots: [4] }], ons: [on('C', 8549, [4, 5], 1, 25)] },
-  { name: 'Keele St', x: 10986, off: 900, on: 900, offs: [{ road: 'C', x: 10553, slots: [3, 4] }], ons: [on('C', 11106, [4], 0.5), on('C', 11447, [4], 0.5)] },
+  { name: 'Hwy 427', x: 0, off: 0, on: 3200, offs: [], ons: [on('M', 775, [4], 1288, 0.12), on('M', 1292, [4, 5, 6], 1266, 0.88, 25)] },
+  { name: 'Dixon Rd', x: 2700, off: 500, on: 900, offs: [{ road: 'M', x: 2267, slots: [5] }], ons: [on('M', 2865, [5], 496, 0.7), on('M', 3415, [5], 717, 0.3)] },
+  { name: 'Hwy 409', x: 4463, off: 0, on: 3800, offs: [], ons: [on('E', 4984, [3, 4], 386, 0.5, 25), on('C', 5007, [3, 4], 400, 0.5, 25)] },
+  { name: 'Islington Ave', x: 5066, off: 300, on: 900, offs: [{ road: 'C', x: 4654, slots: [3] }], ons: [on('C', 5431, [4, 5], 414)] },
+  { name: 'Weston Rd', x: 6446, off: 500, on: 1000, offs: [{ road: 'C', x: 5981, slots: [4] }], ons: [on('C', 6457, [4], 378, 0.6), on('C', 6813, [5], 422, 0.4)] },
+  { name: 'Hwy 400', x: 7841, off: 3200, on: 2900, offs: [{ road: 'E', x: 7135, slots: [3] }, { road: 'C', x: 7090, slots: [4] }], ons: [on('C', 8549, [4, 5], 1155, 1, 25)] },
+  { name: 'Keele St', x: 10986, off: 900, on: 900, offs: [{ road: 'C', x: 10553, slots: [3, 4] }], ons: [on('C', 11106, [4], 458, 0.5), on('C', 11447, [4], 494, 0.5)] },
   { name: 'Dufferin St', x: 12960, off: 1200, on: 0, offs: [{ road: 'C', x: 12500, slots: [3, 4] }], ons: [] },
-  { name: 'Allen Rd', x: 13720, off: 1900, on: 2000, offs: [{ road: 'C', x: 13112, slots: [2, 3] }], ons: [on('E', 14338, [3], 0.45), on('C', 14575, [3], 0.55)] },
-  { name: 'Bathurst St', x: 15135, off: 0, on: 700, offs: [], ons: [on('C', 15519, [3, 4])] },
-  { name: 'Avenue Rd', x: 16258, off: 700, on: 900, offs: [{ road: 'C', x: 15927, slots: [3, 4] }], ons: [on('C', 16259, [4], 0.5), on('C', 16532, [4], 0.5)] },
-  { name: 'Yonge St', x: 17960, off: 1400, on: 500, offs: [{ road: 'C', x: 17537, slots: [3, 4] }], ons: [on('C', 18302, [4])] },
+  { name: 'Allen Rd', x: 13720, off: 1900, on: 2000, offs: [{ road: 'C', x: 13112, slots: [2, 3] }], ons: [on('E', 14338, [3], 772, 0.45), on('C', 14575, [3], 947, 0.55)] },
+  { name: 'Bathurst St', x: 15135, off: 0, on: 700, offs: [], ons: [{ ...on('C', 15519, [3, 4], 437), lanes: 1 }] },
+  { name: 'Avenue Rd', x: 16258, off: 700, on: 900, offs: [{ road: 'C', x: 15927, slots: [3, 4] }], ons: [on('C', 16259, [4], 276, 0.5), on('C', 16532, [4], 671, 0.5)] },
+  { name: 'Yonge St', x: 17960, off: 1400, on: 500, offs: [{ road: 'C', x: 17537, slots: [3, 4] }], ons: [on('C', 18302, [4], 355)] },
 ];
+
+/** 진입로. 401과 같은 x를 거꾸로 이어서 쓴다: 초입이 x - length, 끝이 x */
+export const RAMPS: Portal[] = INTERCHANGES.flatMap((it) => it.ons);
+RAMPS.forEach((p, i) => {
+  for (let k = 0; k < p.lanes; k++) SEGS.push({ ...s(`R${i}`, k, p.x - p.length, p.x, 'jump', -1, [p.road, p.slots[k]]), limit: p.v });
+});
 
 export const LINKS: Off[] = [
   { road: 'E', x: 8919, slots: [2, 3], link: 'EC1' },

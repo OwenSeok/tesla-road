@@ -1,5 +1,5 @@
 import raw from './map.json';
-import { LINKS, ROAD, SEGS, type RoadId } from './road';
+import { LINKS, RAMPS, ROAD, SEGS, isRamp, type RoadId } from './road';
 
 export interface MapData {
   attribution: string;
@@ -7,6 +7,8 @@ export interface MapData {
   crossings: Record<string, number>;
   /** 급행 본선에서 일반 차로 중심까지 오른쪽으로 떨어진 거리 (100m마다) */
   collector: (number | null)[];
+  /** 진입로의 모양: road.ts의 RAMPS 순서, 초입에서 401까지 */
+  ramps: number[][];
   /** 첫 값은 차로 수, 이어서 x, y */
   highway: number[][];
   motorway: number[][];
@@ -56,6 +58,11 @@ for (const o of LINKS)
 /** 도로 r의 차로 칸 y(소수 가능)가 급행 본선에서 오른쪽으로 떨어진 거리. place를 바꾸면 화면용 줄 번호도 구할 수 있다 */
 export function across(road: RoadId, y: number, x: number, place: (road: 'M' | 'E' | 'C', y: number, x: number) => number): number {
   if (road === 'M' || road === 'E' || road === 'C') return place(road, y, x);
+  // 진입로는 이어질 차로의 연장선
+  if (isRamp(road)) {
+    const p = RAMPS[Number(road.slice(1))];
+    return place(p.road as 'M' | 'E' | 'C', p.slots[0] + y, x);
+  }
   const at = (k: number) => {
     const e = ENDS.get(`${road}${k}`)!;
     const t = Math.max(0, Math.min(1, (x - e.from) / (e.to - e.from)));
@@ -93,6 +100,38 @@ export function spot(x: number, side = 0): Spot {
   const dy = (L[2 * i + 1] - L[2 * i - 1]) / len;
   const t = d - at[i - 1];
   return { x: L[2 * i - 2] + dx * t + dy * side, y: L[2 * i - 1] + dy * t - dx * side, dx, dy };
+}
+
+const rampAt = MAP.ramps.map((p) => {
+  const d = [0];
+  for (let i = 2; i < p.length; i += 2) d.push(d[d.length - 1] + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]));
+  return d;
+});
+/** 진입로가 401 차로에 나란히 붙는 구간 (m) */
+const BLEND = 120;
+
+/** 어느 도로든, 차로 칸 y의 x 지점이 지도에서 어디인지 */
+export function where(road: RoadId, y: number, x: number): Spot {
+  const main = spot(x, sideOf(road, y, x));
+  if (!isRamp(road)) return main;
+  const i = Number(road.slice(1));
+  const ramp = RAMPS[i];
+  const [P, D] = [MAP.ramps[i], rampAt[i]];
+  const d = Math.max(0, Math.min(1, 1 - (ramp.x - x) / ramp.length)) * D[D.length - 1];
+  let k = 1;
+  while (k < D.length - 1 && D[k] < d) k++;
+  const len = D[k] - D[k - 1] || 1;
+  const [dx, dy] = [(P[2 * k] - P[2 * k - 2]) / len, (P[2 * k + 1] - P[2 * k - 1]) / len];
+  const side = (y - (ramp.lanes - 1) / 2) * LANE;
+  const t = Math.max(0, Math.min(1, 1 - (ramp.x - x) / BLEND));
+  const s = t * t * (3 - 2 * t);
+  const at = (a: number, b: number) => a * (1 - s) + b * s;
+  return {
+    x: at(P[2 * k - 2] + dx * (d - D[k - 1]) + dy * side, main.x),
+    y: at(P[2 * k - 1] + dy * (d - D[k - 1]) - dx * side, main.y),
+    dx: at(dx, main.dx),
+    dy: at(dy, main.dy),
+  };
 }
 
 /** 지도 좌표에서 가장 가까운 시뮬레이션 위치 */

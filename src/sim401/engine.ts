@@ -1,4 +1,4 @@
-import { INTERCHANGES, LINKS, OFFS, ROAD, SEGS, START_FLOW, type Off, type Portal, type RoadId, type Seg } from './road';
+import { INTERCHANGES, LINKS, OFFS, RAMPS, ROAD, SEGS, START_FLOW, isRamp, type Off, type Portal, type RoadId, type Seg } from './road';
 
 /** human = 지금의 401 (사람 운전), tesla = 모든 차가 V2V로 연결된 테슬라 */
 export type Fleet = 'human' | 'tesla';
@@ -73,6 +73,9 @@ export interface Metrics {
   time: number;
   active: number;
   waiting: number;
+  /** 진입로를 지나 401에 들어선 차의 수와, 출발하려던 때부터 걸린 시간 합(s) */
+  entered: number;
+  entryTime: number;
   finished: number;
   missed: number;
   crashes: number;
@@ -161,7 +164,7 @@ export class Corridor {
       this.leave.push(it.off / flow);
       flow += it.on - it.off;
     }
-    const start: Portal = { road: 'M', x: 0, slots: [0, 1, 2, 3], v: 27, share: 1 };
+    const start: Portal = { road: 'M', x: 0, slots: [0, 1, 2, 3], v: 27, start: 27, share: 1, length: 0, lanes: 4 };
     this.queues = [{ flow: START_FLOW * p.demand, portal: start, from: -1, specs: [] }];
     INTERCHANGES.forEach((it, from) => it.ons.forEach((portal) => this.queues.push({ flow: it.on * portal.share * p.demand, portal, from, specs: [] })));
     this.due = this.queues.map((q) => this.interval(q.flow));
@@ -169,7 +172,7 @@ export class Corridor {
   }
 
   private blank(): Metrics {
-    return { time: 0, active: 0, waiting: 0, finished: 0, missed: 0, crashes: 0, vkt: 0, vht: 0, throughTime: 0, throughCount: 0, expressTime: 0, expressCount: 0, collectorTime: 0, collectorCount: 0 };
+    return { time: 0, active: 0, waiting: 0, entered: 0, entryTime: 0, finished: 0, missed: 0, crashes: 0, vkt: 0, vht: 0, throughTime: 0, throughCount: 0, expressTime: 0, expressCount: 0, collectorTime: 0, collectorCount: 0 };
   }
 
   /** 지금 도로 위의 차들을 저장한다 (화면을 바로 열기 위한 것) */
@@ -270,17 +273,17 @@ export class Corridor {
     c.plan = [];
   }
 
-  private make(s: Spec, x: number, v: number, road: RoadId, slot: number, entry: number): Vehicle {
+  private make(s: Spec, x: number, v: number, road: RoadId, slot: number, q: Queue): Vehicle {
     const lane = laneId(road, slot);
     const human = this.p.fleet === 'human';
     const n = Math.max(-2, Math.min(2, this.normal()));
     const mean = human ? (this.p.humanT ?? DRIVER.humanT) : (this.p.teslaT ?? DRIVER.teslaT);
     const T = Math.max(0.7, (s.truck ? mean + 0.4 : mean) + (human ? 0.25 * n : 0));
     return {
-      id: this.nextId++, x, v, a: 0, road, slot, lane, seg: segAt(lane, x)!, ...this.plan(road, x, s.exit), y: slot, len: s.truck ? 18 : 4.7, truck: s.truck,
+      id: this.nextId++, x, v, a: 0, road, slot, lane, seg: segAt(lane, x)!, ...this.plan(q.portal.road, q.portal.x, s.exit), y: slot, len: s.truck ? 18 : 4.7, truck: s.truck,
       // 희망 속도는 두 쪽 모두 같은 분포를 쓴다 (승용차 평균 108, 트럭 98 km/h)
       v0: ((s.truck ? 98 : 108) + (s.truck ? 4 : 7) * Math.max(-2, Math.min(2, this.normal()))) / 3.6,
-      T, gapT: T, aMax: s.truck ? 0.7 : 1.5, exit: s.exit, entry, born: s.born, cooldown: 2, coop: Infinity, pending: [], mood: 0, switched: false,
+      T, gapT: T, aMax: s.truck ? 0.7 : 1.5, exit: s.exit, entry: q.from, born: s.born, cooldown: 2, coop: Infinity, pending: [], mood: 0, switched: false,
     };
   }
 
@@ -298,7 +301,8 @@ export class Corridor {
   }
 
   private idm(c: Vehicle, gap: number, dv: number, T = c.gapT): number {
-    const r = (c.v / c.v0) * (c.v / c.v0);
+    const v0 = c.seg.limit ? Math.min(c.v0, c.seg.limit) : c.v0;
+    const r = (c.v / v0) * (c.v / v0);
     const free = 1 - r * r;
     if (gap === Infinity) return c.aMax * free;
     const s = DRIVER.s0 + Math.max(0, c.v * T + (c.v * dv) / (2 * Math.sqrt(c.aMax * DRIVER.b)));
@@ -315,10 +319,10 @@ export class Corridor {
     const lead = L[i - 1];
     const same = lead && lead.seg === c.seg ? lead : undefined;
     const off = c.plan[0];
-    // 곧 갈라져 나갈 차는 연결로의 맨 뒤 차를 본다
+    // 곧 갈라져 나갈 차는 연결로의 맨 뒤 차도 본다. 지금 차로의 앞차와 견주어 더 줄여야 하는 쪽을 따른다
     if (off?.link && off.road === c.road && off.x - c.x < 150 && off.slots.includes(c.slot)) {
       const o = this.last(laneId(off.link, off.slots.indexOf(c.slot)), off.x);
-      if (o && (!same || o.x - o.len < same.x - same.len)) return o;
+      if (o && (!same || this.follow(c, o) < this.follow(c, same))) return o;
     }
     if (same || c.seg.end !== 'jump' || c.seg.to - c.x > 300) return same;
     return this.last(laneId(...c.seg.next!), c.seg.to);
@@ -358,7 +362,12 @@ export class Corridor {
         q.specs.push(this.spec(q));
         this.due[i] += this.interval(q.flow);
       }
-      const { road, x, slots } = q.portal;
+      // 본선은 시작점에서, 나머지는 진입로 초입에서 출발한다
+      const p = q.portal;
+      const ramp = RAMPS.indexOf(p);
+      const road: RoadId = ramp < 0 ? p.road : `R${ramp}`;
+      const x = p.x - p.length;
+      const slots = ramp < 0 ? p.slots : p.slots.slice(0, p.lanes).map((_, k) => k);
       // 가장 여유 있는 차로부터 넣는다 (트럭은 맨 왼쪽 차로 금지)
       for (let tries = 0; tries < slots.length && q.specs.length; tries++) {
         const s = q.specs[0];
@@ -366,16 +375,16 @@ export class Corridor {
         let room = 0;
         let lead: Vehicle | undefined;
         for (const slot of slots) {
-          if (s.truck && slot === 0) continue;
+          if (s.truck && slot === 0 && ramp < 0) continue;
           const o = this.last(laneId(road, slot), x);
           const r = o ? o.x - o.len - x : 400;
           if (r > room) [room, best, lead] = [r, slot, o];
         }
-        const v = lead ? Math.min(q.portal.v, lead.v + (q.from < 0 ? 1 : 2)) : q.portal.v;
-        if (best < 0 || room < (q.from < 0 || slots.length > 1 ? DRIVER.s0 + v * 1.1 : 8)) break;
+        const v = lead ? Math.min(p.start, lead.v + (ramp < 0 ? 1 : 2)) : p.start;
+        if (best < 0 || room < DRIVER.s0 + v * 1.1) break;
         q.specs.shift();
         const lane = laneId(road, best);
-        this.lanes[lane].splice(this.indexBehind(lane, x), 0, this.make(s, x, v, road, best, q.from));
+        this.lanes[lane].splice(this.indexBehind(lane, x), 0, this.make(s, x, v, road, best, q));
       }
     });
   }
@@ -432,7 +441,7 @@ export class Corridor {
       const slot = c.slot + dir;
       const to = laneId(c.road, slot);
       const seg = to < 0 ? undefined : segAt(to, c.x);
-      if (!seg || (c.truck && slot === 0 && c.road !== 'C' && !must)) continue;
+      if (!seg || (c.truck && slot === 0 && c.road !== 'C' && !isRamp(c.road) && !must)) continue;
       // 곧 끝나거나 다른 곳으로 빠지는 차로에는 들어가지 않는다
       if (!must && ((seg.end === 'merge' && seg.to - c.x < 1200) || (seg.to - c.x < 1800 && !this.wants(c, seg)))) continue;
       // 곧 나갈 차는 나가는 차로에서 멀어지지 않는다
@@ -622,6 +631,10 @@ export class Corridor {
       L.length = w;
     }
     for (const { c, road, slot } of moved) {
+      if (isRamp(c.road)) {
+        this.m.entered++;
+        this.m.entryTime += this.time - c.born;
+      }
       const wrong = road !== 'E' && road !== 'C' ? c.seg.end === 'jump' && c.x >= c.seg.to && !!c.plan[0] && c.plan[0].x > c.x && c.plan[0].road === c.road : c.road === 'M' && road !== c.side;
       if (road !== 'E' && road !== 'C') c.switched = true;
       c.y += slot - c.slot;
@@ -660,12 +673,25 @@ export class Corridor {
     return this.profile(500).filter((v) => v !== null && v < 40).length * 0.5;
   }
 
+  /** 진입로 하나의 평균 속도 (km/h), 차가 없으면 null */
+  rampSpeed(i: number): number | null {
+    let sum = 0;
+    let n = 0;
+    for (let k = 0; k < RAMPS[i].lanes; k++)
+      for (const c of this.lanes[laneId(`R${i}`, k)]) {
+        sum += c.v * 3.6;
+        n++;
+      }
+    return n ? sum / n : null;
+  }
+
   /** 구간별 평균 속도 (km/h), 차가 없으면 null. side를 주면 급행 또는 일반만 (갈라지기 전 본선은 함께) */
   profile(bin = 500, side?: 'E' | 'C'): (number | null)[] {
     const n = Math.ceil(ROAD.length / bin);
     const sum = new Array(n).fill(0);
     const cnt = new Array(n).fill(0);
     for (const L of this.lanes) for (const c of L) {
+      if (isRamp(c.road)) continue;
       if (side && c.road !== 'M' && c.road !== side) continue;
       const k = Math.min(n - 1, Math.floor(c.x / bin));
       sum[k] += c.v * 3.6;

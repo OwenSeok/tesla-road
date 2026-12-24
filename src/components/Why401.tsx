@@ -83,7 +83,7 @@ export function Why401() {
           </div>
         ))}
       </div>
-      <small>전체 평균 속도 (진입로에서 기다린 시간 포함), 시뮬레이션 {why.cases.base.runs}회 평균</small>
+      <small>전체 평균 속도 (진입로와 그 앞에서 기다린 시간 포함), 시뮬레이션 {why.cases.base.runs}회 평균</small>
 
       <h3>정체는 뒤로 번져요</h3>
       <ol>

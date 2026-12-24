@@ -116,6 +116,36 @@ for (let d = 0; d <= 18500; d += 100) {
   collector.push(best === Infinity ? null : Math.round(best * 10) / 10);
 }
 
+// 진입로의 실제 모양: road.ts의 RAMPS와 같은 순서로, 초입에서 401까지 이어지는 길(way) 번호
+const RAMPS = [
+  [8071669, 8071821, 8071820],
+  [8071801, 8071802, 8071826, 8071827, 8071672, 8071840, 8071839],
+  [23400096, 23400138, 23400136],
+  [23400101],
+  [5004660, 42739278, 42739271],
+  [124012276, 42739279, 42739280],
+  [1284592653, 22999770, 444665413, 444665412, 124012126],
+  [24564043, 1174769406],
+  [24564009],
+  [128010754, 150104880, 26740940, 30840407, 30840409, 30840216, 30840215],
+  [24256281],
+  [24256277],
+  [4663267, 13858838, 1273853700, 13858839, 88600683, 13858783, 13858782],
+  [13858838, 1273853700, 13858839, 4663272, 88600686, 124003918, 74653709],
+  [13858891, 31108237, 31108238],
+  [131926632],
+  [8812138, 131928377, 252993730, 131926635, 131928381, 131928383],
+  [43124296, 342231293, 87661779],
+];
+const byId = new Map(roads.map((w) => [w.id, w]));
+const ramps = RAMPS.map((ids) => {
+  const ways = ids.map((id) => byId.get(id));
+  ways.forEach((w, i) => i && key(w.geometry[0]) !== key(ways[i - 1].geometry.at(-1)) && console.warn(`진입로가 끊김: ${ids[i - 1]} → ${ids[i]}`));
+  const p = ways.flatMap((w, i) => w.geometry.slice(i ? 1 : 0).map(point));
+  return { length: Math.round(p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0)), p: simplify(p, 1).flatMap((q) => q.map((n) => Math.round(n * 10) / 10)) };
+});
+console.log('진입로 길이(m)', ramps.map((r) => r.length).join(' '));
+
 const links = (test, tol) => roads.filter(test).map((w) => flat(w, tol));
 const closed = (w) => key(w.geometry[0]) === key(w.geometry.at(-1));
 const size = (w) => {
@@ -128,6 +158,7 @@ const out = {
   line: simplify(line, 1.5).flatMap((q) => q.map((n) => Math.round(n * 10) / 10)),
   crossings,
   collector,
+  ramps: ramps.map((r) => r.p),
   highway: main.map((w) => [Number(w.tags.lanes ?? 3), ...flat(w, 3)]),
   motorway: links((w) => w.tags.highway === 'motorway' && !is401(w), 5),
   ramp: links((w) => /_link$/.test(w.tags.highway) || w.tags.highway === 'trunk', 5),

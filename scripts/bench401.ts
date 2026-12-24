@@ -28,6 +28,6 @@ for (const demand of demands)
       }
       const m = c.m;
       console.log(
-        JSON.stringify({ demand, fleet, seed, speed: m.vkt / 1000 / m.vht, express: m.expressTime / Math.max(1, m.expressCount) / 60, collector: m.collectorTime / Math.max(1, m.collectorCount) / 60, trip: m.throughTime / Math.max(1, m.throughCount) / 60, jam: jam / n, done: m.finished, waiting: m.waiting, missed: m.missed, crashes: m.crashes }),
+        JSON.stringify({ demand, fleet, seed, speed: m.vkt / 1000 / m.vht, express: m.expressTime / Math.max(1, m.expressCount) / 60, collector: m.collectorTime / Math.max(1, m.collectorCount) / 60, trip: m.throughTime / Math.max(1, m.throughCount) / 60, jam: jam / n, done: m.finished, waiting: m.waiting, entry: m.entryTime / m.entered / 60, entered: m.entered, missed: m.missed, crashes: m.crashes }),
       );
     }

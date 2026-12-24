@@ -1,6 +1,6 @@
 import type { Corridor } from './engine';
-import { LANE, MAP, collectorSide, sideOf, spot } from './geo';
-import { INTERCHANGES, ROAD, SEGS } from './road';
+import { LANE, MAP, collectorSide, spot, where } from './geo';
+import { INTERCHANGES, RAMPS, ROAD, SEGS } from './road';
 import { speedColor } from './speedColor';
 
 /** 지도 중심(m)과 확대 (1m당 픽셀) */
@@ -98,7 +98,7 @@ function background(el: HTMLCanvasElement, cam: Camera, dpr: number): HTMLCanvas
       ctx.beginPath();
       let pen = false;
       for (let x = g.from; ; x = Math.min(g.to, x + 25)) {
-        const s = spot(x, sideOf(g.road, g.slot, x));
+        const s = where(g.road, g.slot, x);
         const seen = Math.abs(s.x - cam.x) < hw && Math.abs(s.y - cam.y) < hh;
         if (seen && pen) ctx.lineTo(s.x, s.y);
         else if (seen) ctx.moveTo(s.x, s.y);
@@ -157,7 +157,7 @@ export function drawMap(el: HTMLCanvasElement, c: Corridor, cam: Camera, focus: 
     ctx.stroke();
     for (const L of c.lanes) {
       for (const v of L) {
-        const s = spot(v.x + v.v * ahead - v.len / 2, sideOf(v.road, v.y, v.x));
+        const s = where(v.road, v.y, v.x + v.v * ahead - v.len / 2);
         const [x, y] = [sx(s.x), sy(s.y)];
         if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
         const len = Math.max(v.len * cam.z, v.truck ? 7 : 3.5);
@@ -171,6 +171,17 @@ export function drawMap(el: HTMLCanvasElement, c: Corridor, cam: Camera, focus: 
       }
     }
   } else {
+    // 진입로도 얼마나 밀렸는지 색으로 보인다
+    ctx.lineWidth = 2.5;
+    RAMPS.forEach((_, i) => {
+      const v = c.rampSpeed(i);
+      if (v === null) return;
+      const p = MAP.ramps[i];
+      ctx.beginPath();
+      for (let k = 0; k < p.length; k += 2) ctx.lineTo(sx(p[k]), sy(p[k + 1]));
+      ctx.strokeStyle = speedColor(v);
+      ctx.stroke();
+    });
     ctx.lineWidth = 4.5;
     for (const side of ['E', 'C'] as const)
       c.profile(BIN, side).forEach((v, i) => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Corridor, type Fleet, type Snapshot } from '../sim401/engine';
 import { PRESETS } from '../sim401/presets';
-import { INTERCHANGES, LINKS, ROAD, SEGS, type RoadId } from '../sim401/road';
+import { INTERCHANGES, LINKS, RAMPS, ROAD, SEGS, isRamp, type RoadId } from '../sim401/road';
 import results from '../sim401/results.json';
 import { across, nearest, spot } from '../sim401/geo';
 import { drawMap, fit, type Camera } from '../sim401/mapView';
@@ -19,6 +19,7 @@ interface Result {
   jam: number;
   done: number;
   waiting: number;
+  entry: number;
   runs: number;
 }
 const RESULTS = results as unknown as Record<string, Record<Fleet, Result>>;
@@ -28,14 +29,22 @@ const FLEETS: { id: Fleet; title: string; sub: string }[] = [
   { id: 'tesla', title: '테슬라 로드 401', sub: '모든 차량이 테슬라, V2V로 연결' },
 ];
 const RATES = [1, 5, 20];
-/** 차로 화면의 줄 수: 급행 5줄, 틈, 일반 6줄 */
-const ROWS = 11.6;
+/** 차로 화면의 줄 수: 급행 5줄, 틈, 일반 6줄, 아래에서 올라오는 진입로 */
+const ROWS = 12.6;
+/** 차로 화면에서는 진입로의 마지막 부분만 보인다 (m) */
+const RAMP_VIEW = 160;
 const rowOf = (road: 'M' | 'E' | 'C', y: number, x: number): number => {
   if (road === 'E') return y;
   if (road === 'C') return y + 5.6;
   // 갈라지기 전에는 한 덩어리였다가 갈림길 앞에서 벌어진다
   const t = Math.max(0, Math.min(1, (x - ROAD.split + 250) / 250));
   return y + Math.max(0, Math.min(1, y - 2)) * 3.6 * t * t * (3 - 2 * t);
+};
+/** 진입로는 이어질 차로보다 한 줄 남짓 아래에서 올라온다 */
+const rampDrop = (road: RoadId, x: number): number => {
+  if (!isRamp(road)) return 0;
+  const t = Math.max(0, Math.min(1, (RAMPS[Number(road.slice(1))].x - x) / (RAMP_VIEW * 0.75)));
+  return 1.3 * t * t * (3 - 2 * t);
 };
 /** 차로 화면에 담는 도로 길이 (m): 좁은 화면에서는 짧게 */
 const windowFor = (width: number) => Math.max(400, Math.min(900, width * 1.1));
@@ -71,13 +80,15 @@ function drawLanes(canvas: HTMLCanvasElement, c: Corridor, focus: number, WINDOW
   // 급행은 위쪽, 일반은 아래쪽 줄. 연결로는 그 사이를 건너간다
   const laneH = (H - 18) / ROWS;
   const zx = (x: number) => ((x - focus) / WINDOW) * W;
-  const zy = (road: RoadId, y: number, x: number) => (across(road, y, x, rowOf) + 0.5) * laneH;
+  const zy = (road: RoadId, y: number, x: number) => (across(road, y, x, rowOf) + 0.5 + rampDrop(road, x)) * laneH;
   ctx.strokeStyle = '#2a2d33';
   ctx.lineWidth = laneH - 1;
   const to = focus + WINDOW;
   for (const g of SEGS) {
     if (g.to < focus || g.from > to) continue;
-    const [a, b] = [Math.max(g.from, focus - 20), Math.min(g.to, to + 20)];
+    const start = isRamp(g.road) ? g.to - RAMP_VIEW : g.from;
+    if (start > to) continue;
+    const [a, b] = [Math.max(start, focus - 20), Math.min(g.to, to + 20)];
     ctx.beginPath();
     for (let x = a; ; x = Math.min(b, x + 20)) {
       if (x === a) ctx.moveTo(zx(x), zy(g.road, g.slot, x));
@@ -102,11 +113,11 @@ function drawLanes(canvas: HTMLCanvasElement, c: Corridor, focus: number, WINDOW
   for (const L of c.lanes) {
     for (const v of L) {
       const x = v.x + v.v * ahead;
-      if (x < focus || x - v.len > to) continue;
+      if (x < focus || x - v.len > to || (isRamp(v.road) && v.x - v.len < v.seg.to - RAMP_VIEW)) continue;
       ctx.fillStyle = speedColor(v.v * 3.6);
       const w = Math.max(4, zx(focus + v.len));
       ctx.beginPath();
-      ctx.roundRect(zx(x) - w, zy(v.road, v.y, v.x) - carH / 2, w, carH, 2);
+      ctx.roundRect(zx(x) - w, zy(v.road, v.y, x) - carH / 2, w, carH, 2);
       ctx.fill();
     }
   }
@@ -277,7 +288,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
 
       <section className="m401-result">
         <div className="m401-big">
-          <span>전체 평균 속도 (진입로에서 기다린 시간 포함)</span>
+          <span>전체 평균 속도 (진입로와 그 앞에서 기다린 시간 포함)</span>
           <b>
             {Math.round(r.human.speed)} → <em>{Math.round(r.tesla.speed)}</em> km/h
           </b>
@@ -291,7 +302,13 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
             </dd>
           </div>
           <div>
-            <dt>한 시간 뒤 진입하려고 기다리는 차</dt>
+            <dt>진입로에 도착해 401에 들어서기까지 (들어선 차 평균)</dt>
+            <dd>
+              {r.human.entry.toFixed(1)} → <em>{r.tesla.entry.toFixed(1)}</em>분
+            </dd>
+          </div>
+          <div>
+            <dt>한 시간 뒤 진입로 밖까지 밀린 차</dt>
             <dd>
               {Math.round(r.human.waiting).toLocaleString()} → <em>{Math.round(r.tesla.waiting).toLocaleString()}</em>대
             </dd>
@@ -360,7 +377,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
           </section>
         ))}
       </div>
-      <p className="m401-hint">지도에서 401을 누르면 흰 테두리 구간의 차로가 아래에 보여요. 위쪽 줄이 급행, 아래쪽 줄이 일반이에요. 확대하면 차가 한 대씩 보여요. 초록은 원활, 빨강은 정체예요.</p>
+      <p className="m401-hint">지도에서 401을 누르면 흰 테두리 구간의 차로가 아래에 보여요. 위쪽 줄이 급행, 아래쪽 줄이 일반이에요. 확대하면 진입로와 차가 한 대씩 보여요. 초록은 원활, 빨강은 정체예요.</p>
 
       <Why401 />
 
@@ -375,6 +392,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
           <li>테슬라 로드 쪽은 모든 차량이 테슬라이고 V2V로 연결됐다고 가정했어요. 지금 판매되는 기능이 아닌 콘셉트예요.</li>
           <li>두 도로의 교통량, 앞차와의 간격, 희망 속도, 트럭 비율(10%)은 같아요. 차이는 반응 지연과 V2V 협력뿐이에요.</li>
           <li>차로 수, 급행과 일반이 갈라지는 곳, 둘을 잇는 연결로, 진입로와 출구 위치는 실제 지도(OpenStreetMap)를 따랐어요. 동쪽 방향만 계산해요.</li>
+          <li>진입로 길이는 276m~1.3km로 실제 지도와 같고, 두 도로가 똑같아요. 진입로에서 보낸 시간도 모두 넣었어요. 진입로 속도(시속 72~90km)는 가정값이에요.</li>
           <li>전체 교통량은 공개된 하루 교통량(Weston Rd~Hwy 400 약 42만 대, Yonge St 부근 약 36만 대)에 맞췄어요. 나들목별로 드나드는 차와 급행을 고르는 비율은 가정값이에요.</li>
           <li>테슬라는 갈 길을 미리 알고 최대 3km 전부터 자연스러운 틈에 차로를 옮긴다고 봤어요. 사람은 1.5km 전부터예요.</li>
         </ul>
