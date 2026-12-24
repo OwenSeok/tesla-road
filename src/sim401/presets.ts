@@ -1,7 +1,7 @@
-/** 교통량 단계 (본선 3개 차로 합, 대/시). 러시아워는 사람 운전 평균이 약 50km/h가 되도록 맞췄다 */
+/** 교통량 단계: road.ts의 러시아워 교통량에 곱하는 배율 */
 export const PRESETS = [
-  { id: 'light', label: '한산', demand: 3000 },
-  { id: 'normal', label: '보통', demand: 4000 },
-  { id: 'rush', label: '러시아워', demand: 4800 },
-  { id: 'heavy', label: '극심', demand: 5400 },
+  { id: 'light', label: '한산', demand: 0.6 },
+  { id: 'normal', label: '보통', demand: 0.8 },
+  { id: 'rush', label: '러시아워', demand: 1 },
+  { id: 'heavy', label: '극심', demand: 1.1 },
 ] as const;

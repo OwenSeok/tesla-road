@@ -5,7 +5,7 @@ const cases = {};
 for (const r of rows.filter((r) => r.case)) (cases[r.case] ??= []).push(r);
 const avg = (a, f) => Math.round((a.reduce((s, r) => s + r[f], 0) / a.length) * 10) / 10;
 const out = {
-  cases: Object.fromEntries(['base', 'long', 'no400', 'all'].map((k) => [k, { runs: cases[k].length, speed: avg(cases[k], 'speed'), trip: avg(cases[k], 'trip') }])),
+  cases: Object.fromEntries(['base', 'noDixon', 'no400', 'quick', 'tesla'].map((k) => [k, { runs: cases[k].length, speed: avg(cases[k], 'speed'), trip: avg(cases[k], 'trip') }])),
   maps: Object.fromEntries(['human', 'tesla'].map((k) => [k, rows.find((r) => r.map === k).rows])),
 };
 fs.writeFileSync('src/sim401/why.json', JSON.stringify(out) + '\n');

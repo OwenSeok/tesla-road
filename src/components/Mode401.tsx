@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Corridor, type Fleet } from '../sim401/engine';
+import { Corridor, type Fleet, type Snapshot } from '../sim401/engine';
 import { PRESETS } from '../sim401/presets';
-import { INTERCHANGES, ROAD, entryX, exitX } from '../sim401/road';
+import { INTERCHANGES, LINKS, ROAD, SEGS, type RoadId } from '../sim401/road';
 import results from '../sim401/results.json';
-import { nearest, spot } from '../sim401/geo';
+import { across, nearest, spot } from '../sim401/geo';
 import { drawMap, fit, type Camera } from '../sim401/mapView';
 import { speedColor } from '../sim401/speedColor';
 import { Why401 } from './Why401';
@@ -12,10 +12,13 @@ import './Mode401.css';
 interface Result {
   speed: number;
   trip: number;
+  express: number;
+  collector: number;
   tripMin: number;
   tripMax: number;
   jam: number;
   done: number;
+  waiting: number;
   runs: number;
 }
 const RESULTS = results as unknown as Record<string, Record<Fleet, Result>>;
@@ -25,8 +28,15 @@ const FLEETS: { id: Fleet; title: string; sub: string }[] = [
   { id: 'tesla', title: '테슬라 로드 401', sub: '모든 차량이 테슬라, V2V로 연결' },
 ];
 const RATES = [1, 5, 20];
-/** 정체가 자리 잡을 때까지 미리 돌리는 시간 (s) */
-const WARM = 45 * 60;
+/** 차로 화면의 줄 수: 급행 5줄, 틈, 일반 6줄 */
+const ROWS = 11.6;
+const rowOf = (road: 'M' | 'E' | 'C', y: number, x: number): number => {
+  if (road === 'E') return y;
+  if (road === 'C') return y + 5.6;
+  // 갈라지기 전에는 한 덩어리였다가 갈림길 앞에서 벌어진다
+  const t = Math.max(0, Math.min(1, (x - ROAD.split + 250) / 250));
+  return y + Math.max(0, Math.min(1, y - 2)) * 3.6 * t * t * (3 - 2 * t);
+};
 /** 차로 화면에 담는 도로 길이 (m): 좁은 화면에서는 짧게 */
 const windowFor = (width: number) => Math.max(400, Math.min(900, width * 1.1));
 
@@ -58,55 +68,45 @@ function drawLanes(canvas: HTMLCanvasElement, c: Corridor, focus: number, WINDOW
   ctx.clearRect(0, 0, W, H);
   ctx.font = '11px system-ui, "Malgun Gothic", sans-serif';
 
-  // 확대: 차로와 차
-  const y0 = 4;
-  const laneH = Math.min(30, (H - y0 - 18) / 4);
+  // 급행은 위쪽, 일반은 아래쪽 줄. 연결로는 그 사이를 건너간다
+  const laneH = (H - 18) / ROWS;
   const zx = (x: number) => ((x - focus) / WINDOW) * W;
-  ctx.fillStyle = '#2a2d33';
-  ctx.fillRect(0, y0, W, laneH * 3);
-  INTERCHANGES.forEach((it, i) => {
-    const a = entryX(i);
-    if (a + ROAD.accelLane > focus && a < focus + WINDOW) {
-      ctx.fillStyle = '#2a2d33';
-      ctx.beginPath();
-      ctx.moveTo(zx(a - 60), y0 + laneH * 4);
-      ctx.lineTo(zx(a), y0 + laneH * 3);
-      ctx.lineTo(zx(a + ROAD.accelLane), y0 + laneH * 3);
-      ctx.lineTo(zx(a + ROAD.accelLane - 40), y0 + laneH * 4);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.fillText(`${it.name} 진입`, Math.max(4, zx(a + 60)), y0 + laneH * 4 + 12 > H ? H - 2 : y0 + laneH * 4 + 12);
-    }
-    const e = exitX(i);
-    if (e > focus && e < focus + WINDOW) {
-      ctx.fillStyle = '#2a2d33';
-      ctx.beginPath();
-      ctx.moveTo(zx(e - 90), y0 + laneH * 3);
-      ctx.lineTo(zx(e), y0 + laneH * 3);
-      ctx.lineTo(zx(e + 40), y0 + laneH * 4);
-      ctx.lineTo(zx(e - 20), y0 + laneH * 4);
-      ctx.fill();
-    }
-  });
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth = 1;
-  ctx.setLineDash([10, 14]);
-  for (const l of [1, 2, 3]) {
+  const zy = (road: RoadId, y: number, x: number) => (across(road, y, x, rowOf) + 0.5) * laneH;
+  ctx.strokeStyle = '#2a2d33';
+  ctx.lineWidth = laneH - 1;
+  const to = focus + WINDOW;
+  for (const g of SEGS) {
+    if (g.to < focus || g.from > to) continue;
+    const [a, b] = [Math.max(g.from, focus - 20), Math.min(g.to, to + 20)];
     ctx.beginPath();
-    ctx.moveTo(0, y0 + laneH * l);
-    ctx.lineTo(W, y0 + laneH * l);
+    for (let x = a; ; x = Math.min(b, x + 20)) {
+      if (x === a) ctx.moveTo(zx(x), zy(g.road, g.slot, x));
+      else ctx.lineTo(zx(x), zy(g.road, g.slot, x));
+      if (x >= b) break;
+    }
     ctx.stroke();
   }
-  ctx.setLineDash([]);
-  const carH = Math.max(4, laneH * 0.42);
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  let free = 0;
+  const marks = INTERCHANGES.flatMap((it) => [...it.offs.map((o) => ({ x: o.x, text: `${it.name} 출구` })), ...it.ons.map((o) => ({ x: o.x, text: `${it.name} 진입` }))]);
+  for (const o of LINKS) marks.push({ x: o.x, text: o.road === 'E' ? '급행 → 일반' : '일반 → 급행' });
+  for (const m of marks.sort((a, b) => a.x - b.x)) {
+    if (m.x < focus || m.x > to) continue;
+    const w = ctx.measureText(m.text).width;
+    const x = Math.min(W - w, zx(m.x));
+    if (x < free) continue;
+    free = x + w + 10;
+    ctx.fillText(m.text, x, H - 4);
+  }
+  const carH = Math.max(3.5, laneH * 0.5);
   for (const L of c.lanes) {
     for (const v of L) {
       const x = v.x + v.v * ahead;
-      if (x < focus || x - v.len > focus + WINDOW) continue;
+      if (x < focus || x - v.len > to) continue;
       ctx.fillStyle = speedColor(v.v * 3.6);
-      const w = Math.max(5, zx(focus + v.len));
+      const w = Math.max(4, zx(focus + v.len));
       ctx.beginPath();
-      ctx.roundRect(zx(x) - w, y0 + laneH * (v.y + 0.5) - carH / 2, w, carH, 2);
+      ctx.roundRect(zx(x) - w, zy(v.road, v.y, v.x) - carH / 2, w, carH, 2);
       ctx.fill();
     }
   }
@@ -115,7 +115,8 @@ function drawLanes(canvas: HTMLCanvasElement, c: Corridor, focus: number, WINDOW
 export default function Mode401({ onClose }: { onClose: () => void }) {
   const [preset, setPreset] = useState<(typeof PRESETS)[number]>(PRESETS[2]);
   const [rate, setRate] = useState(5);
-  const [warm, setWarm] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [live, setLive] = useState<Record<Fleet, Live> | null>(null);
   const canvases = useRef<Partial<Record<Fleet, HTMLCanvasElement | null>>>({});
   const maps = useRef<Partial<Record<Fleet, HTMLCanvasElement | null>>>({});
@@ -124,7 +125,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
   const [zoomed, setZoomed] = useState(false);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const focusRef = useRef(INTERCHANGES[4].x - 150);
+  const focusRef = useRef(ROAD.split - 450);
 
   useEffect(() => {
     const seed = 1;
@@ -133,26 +134,40 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
     let last = performance.now();
     let acc = 0;
     let shown = 0;
-    setWarm(0);
+    setReady(false);
+    setFailed(false);
     setLive(null);
-    let timer = 0;
-    // 화면 갱신과 따로, 짧게 나눠서 정체가 자리 잡을 때까지 미리 계산한다
-    const prepare = () => {
-      const until = performance.now() + 25;
-      while (sims[1].time < WARM && performance.now() < until) for (const s of sims) s.step();
-      setWarm(Math.min(1, sims[1].time / WARM));
-      if (sims[1].time < WARM) timer = window.setTimeout(prepare, 0);
-    };
-    timer = window.setTimeout(prepare, 0);
+    let ok = false;
+    let gone = false;
+    // 정체가 자리 잡은 상태를 저장해 둔 파일에서 바로 시작한다
+    Promise.all(
+      FLEETS.map((f) =>
+        fetch(`${import.meta.env.BASE_URL}sim401/${preset.id}-${f.id}.json`).then((r) => {
+          if (!r.ok) throw new Error(String(r.status));
+          return r.json() as Promise<Snapshot>;
+        }),
+      ),
+    ).then(
+      (saved) => {
+        if (gone) return;
+        saved.forEach((s, i) => sims[i].load(s));
+        ok = true;
+        setReady(true);
+      },
+      () => !gone && setFailed(true),
+    );
     const frame = (now: number) => {
       const elapsed = Math.min(0.1, (now - last) / 1000);
       last = now;
-      if (sims[1].time >= WARM) {
+      if (ok) {
         acc += elapsed * rateRef.current;
-        while (acc >= 0.25) {
+        // 느린 기기에서는 화면이 끊기지 않게 배속을 다 따라가지 않는다
+        const until = performance.now() + 14;
+        while (acc >= 0.25 && performance.now() < until) {
           for (const s of sims) s.step();
           acc -= 0.25;
         }
+        acc = Math.min(acc, 0.5);
         if (now - shown > 500) {
           shown = now;
           setLive({ human: liveOf(sims[0]), tesla: liveOf(sims[1]) });
@@ -161,7 +176,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
       FLEETS.forEach((f, i) => {
         const el = canvases.current[f.id];
         const map = maps.current[f.id];
-        const ahead = sims[1].time < WARM ? 0 : acc;
+        const ahead = Math.min(acc, 0.25);
         if (el && el.clientWidth) drawLanes(el, sims[i], focusRef.current, windowFor(el.clientWidth), ahead);
         if (map && map.clientWidth) drawMap(map, sims[i], cam.current ?? fit(map.clientWidth, map.clientHeight), focusRef.current, windowFor(map.clientWidth), ahead);
       });
@@ -170,13 +185,12 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
-      clearTimeout(timer);
+      gone = true;
     };
   }, [preset]);
 
   const r = RESULTS[preset.demand];
-  const saved = r.human.trip - r.tesla.trip;
-  const pct = Math.round((saved / r.human.trip) * 100);
+  const gain = r.tesla.speed - r.human.speed;
   const camera = () => {
     const el = maps.current.human!;
     return { el, base: fit(el.clientWidth, el.clientHeight), now: cam.current ?? fit(el.clientWidth, el.clientHeight) };
@@ -263,17 +277,35 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
 
       <section className="m401-result">
         <div className="m401-big">
-          <span>18km 통과 시간</span>
+          <span>전체 평균 속도 (진입로에서 기다린 시간 포함)</span>
           <b>
-            {r.human.trip.toFixed(1)}분 → <em>{r.tesla.trip.toFixed(1)}분</em>
+            {Math.round(r.human.speed)} → <em>{Math.round(r.tesla.speed)}</em> km/h
           </b>
-          <span>{saved >= 0.3 ? `한 번 지날 때 ${saved.toFixed(1)}분, ${pct}% 단축` : '한산할 때는 차이가 거의 없어요'}</span>
+          <span>{gain >= 3 ? `${Math.round((gain / r.human.speed) * 100)}% 빨라져요` : gain <= -3 ? '아직 테슬라 로드가 더 느려요' : '전체로 보면 아직 거의 같아요'}</span>
         </div>
         <dl>
           <div>
-            <dt>평균 속도</dt>
+            <dt>본선을 끝까지 달린 차의 18km 통과 시간</dt>
             <dd>
-              {Math.round(r.human.speed)} → <em>{Math.round(r.tesla.speed)}</em> km/h
+              {r.human.trip.toFixed(1)} → <em>{r.tesla.trip.toFixed(1)}</em>분
+            </dd>
+          </div>
+          <div>
+            <dt>한 시간 뒤 진입하려고 기다리는 차</dt>
+            <dd>
+              {Math.round(r.human.waiting).toLocaleString()} → <em>{Math.round(r.tesla.waiting).toLocaleString()}</em>대
+            </dd>
+          </div>
+          <div>
+            <dt>급행으로만 갈 때</dt>
+            <dd>
+              {r.human.express.toFixed(1)} → <em>{r.tesla.express.toFixed(1)}</em>분
+            </dd>
+          </div>
+          <div>
+            <dt>일반으로만 갈 때</dt>
+            <dd>
+              {r.human.collector.toFixed(1)} → <em>{r.tesla.collector.toFixed(1)}</em>분
             </dd>
           </div>
           <div>
@@ -298,7 +330,7 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
             <div className="m401-title">
               <h2>{f.title}</h2>
               <span>{f.sub}</span>
-              <b>{live ? `지금 ${Math.round(live[f.id].speed)}km/h${live[f.id].jam > 0 ? ` · 정체 ${live[f.id].jam.toFixed(1)}km` : ''}` : '\u00a0'}</b>
+              <b>{live ? `도로 위 ${Math.round(live[f.id].speed)}km/h${live[f.id].jam > 0 ? ` · 정체 ${live[f.id].jam.toFixed(1)}km` : ''}` : '\u00a0'}</b>
             </div>
             <div className="m401-map">
               <canvas
@@ -322,13 +354,13 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
               <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
                 © OpenStreetMap contributors
               </a>
-              {warm < 1 && <div className="m401-warm">교통 상황을 만드는 중 {Math.round(warm * 100)}%</div>}
+              {!ready && <div className="m401-warm">{failed ? '교통 상황을 불러오지 못했어요. 새로고침해 주세요.' : '교통 상황을 불러오는 중'}</div>}
             </div>
             <canvas className="m401-lanes" ref={(el) => (canvases.current[f.id] = el)} role="img" aria-label={`${f.title} 차로 확대`} />
           </section>
         ))}
       </div>
-      <p className="m401-hint">지도에서 401을 누르면 흰 테두리 구간의 차로가 아래에 보여요. 확대하면 차가 한 대씩 보여요. 초록은 원활, 빨강은 정체예요.</p>
+      <p className="m401-hint">지도에서 401을 누르면 흰 테두리 구간의 차로가 아래에 보여요. 위쪽 줄이 급행, 아래쪽 줄이 일반이에요. 확대하면 차가 한 대씩 보여요. 초록은 원활, 빨강은 정체예요.</p>
 
       <Why401 />
 
@@ -336,14 +368,15 @@ export default function Mode401({ onClose }: { onClose: () => void }) {
         <h2>왜 필요할까요?</h2>
         <p>
           이 구간의 정체로 해마다 약 <b>322만 시간</b>, <b>8,200만 달러</b>어치의 시간이 사라져요 (CAA, 2015년 자료).
-          차들이 서로 신호를 주고받으면 도로를 넓히지 않고도 정체를 줄일 수 있어요.
+          도로를 넓히지 않고, 차들이 서로 신호를 주고받아 이 시간을 줄이는 게 목표예요.
         </p>
         <h2>어떻게 계산했나요?</h2>
         <ul>
           <li>테슬라 로드 쪽은 모든 차량이 테슬라이고 V2V로 연결됐다고 가정했어요. 지금 판매되는 기능이 아닌 콘셉트예요.</li>
           <li>두 도로의 교통량, 앞차와의 간격, 희망 속도, 트럭 비율(10%)은 같아요. 차이는 반응 지연과 V2V 협력뿐이에요.</li>
-          <li>실제 401은 급행과 일반 차로가 나뉜 12~16차로예요. 지도의 도로 모양과 나들목 위치는 실제지만, 차는 한 방향 3차로로 단순하게 달려요.</li>
-          <li>교통량은 러시아워의 평균 속도가 약 50km/h가 되도록 맞췄고, 나들목별 드나드는 차의 비율은 가정값이에요.</li>
+          <li>차로 수, 급행과 일반이 갈라지는 곳, 둘을 잇는 연결로, 진입로와 출구 위치는 실제 지도(OpenStreetMap)를 따랐어요. 동쪽 방향만 계산해요.</li>
+          <li>전체 교통량은 공개된 하루 교통량(Weston Rd~Hwy 400 약 42만 대, Yonge St 부근 약 36만 대)에 맞췄어요. 나들목별로 드나드는 차와 급행을 고르는 비율은 가정값이에요.</li>
+          <li>테슬라는 갈 길을 미리 알고 최대 3km 전부터 자연스러운 틈에 차로를 옮긴다고 봤어요. 사람은 1.5km 전부터예요.</li>
         </ul>
       </section>
     </div>

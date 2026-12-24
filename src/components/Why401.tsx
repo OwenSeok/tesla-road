@@ -4,12 +4,12 @@ import { INTERCHANGES, ROAD } from '../sim401/road';
 import { speedColor } from '../sim401/speedColor';
 import why from '../sim401/why.json';
 
-type Case = 'base' | 'long' | 'no400' | 'all';
+type Case = 'base' | 'noDixon' | 'no400' | 'quick';
 const CASES: [Case, string][] = [
   ['base', '지금 그대로'],
-  ['long', '가속 차로를 500m로 늘리면'],
-  ['no400', 'Hwy 400 나들목만 없다면'],
-  ['all', '나들목이 하나도 없다면'],
+  ['noDixon', 'Dixon Rd 나들목이 없다면'],
+  ['no400', 'Hwy 400 나들목이 없다면'],
+  ['quick', '운전자가 바로 반응한다면'],
 ];
 const LANDMARKS = ['Hwy 409', 'Hwy 400', 'Allen Rd', 'Yonge St'];
 const BIN = 400;
@@ -62,32 +62,32 @@ function SpreadMap({ fleet, label }: { fleet: Fleet; label: string }) {
 }
 
 export function Why401() {
-  const max = why.cases.base.trip;
+  const max = Math.max(...CASES.map(([k]) => why.cases[k].speed));
   return (
     <section className="why">
       <h2>왜 막힐까요?</h2>
       <p className="why-lead">
-        차가 많은 도로에 <b>끼어드는 순간</b>, 정체가 시작돼요.
+        서로 엇갈리는 곳에서 시작되고, <b>늦은 반응</b>이 키워요.
       </p>
       <p>
-        본선에 들어오는 차는 그대로 두고 나들목만 바꿔 봤어요. 드나드는 차가 없으면 같은 수의 차가 달려도 막히지 않아요.
+        사람이 운전하는 러시아워에서 조건을 하나씩만 바꿔 봤어요. 나들목 하나를 없애는 것보다 반응이 빨라지는 쪽이 훨씬 효과가 커요.
       </p>
       <div className="why-bars">
         {CASES.map(([k, label]) => (
           <div key={k} className={k}>
             <span>{label}</span>
-            <i style={{ width: `${(why.cases[k].trip / max) * 100}%` }} />
+            <i style={{ width: `${(why.cases[k].speed / max) * 100}%` }} />
             <b>
-              {why.cases[k].trip.toFixed(1)}분 <small>{Math.round(why.cases[k].speed)}km/h</small>
+              {Math.round(why.cases[k].speed)}km/h
             </b>
           </div>
         ))}
       </div>
-      <small>사람이 운전하는 러시아워의 18km 통과 시간, 시뮬레이션 {why.cases.base.runs}회 평균</small>
+      <small>전체 평균 속도 (진입로에서 기다린 시간 포함), 시뮬레이션 {why.cases.base.runs}회 평균</small>
 
       <h3>정체는 뒤로 번져요</h3>
       <ol>
-        <li>진입한 차가 끼어들면 바로 뒤차가 브레이크를 밟아요.</li>
+        <li>급행과 일반이 갈라지기 전, 차들이 서로 차로를 바꾸면 뒤차가 브레이크를 밟아요.</li>
         <li>사람은 반응이 늦어서, 그 뒤차는 더 세게 밟아요.</li>
         <li>뒤로 갈수록 커져서 결국 차가 멈춰요.</li>
       </ol>
@@ -96,8 +96,8 @@ export function Why401() {
         <SpreadMap fleet="tesla" label="테슬라 로드 401" />
       </div>
       <p>
-        아래로 갈수록 시간이 흐르고, 차는 왼쪽에서 오른쪽으로 달려요. 지금의 401은 Hwy 400에서 생긴 빨간 정체가 왼쪽으로 번져요.
-        테슬라 로드는 진입하기 전에 자리를 미리 만들어서 이 연쇄가 시작되지 않아요.
+        아래로 갈수록 시간이 흐르고, 차는 왼쪽에서 오른쪽으로 달려요. 두 도로 모두 갈림길 앞(왼쪽 끝)이 먼저 막혀요.
+        테슬라 로드는 가운데 구간이 더 오래 원활하지만, 갈림길 앞과 Yonge St 앞 정체는 아직 풀지 못했어요.
       </p>
       <small>사고, 공사, 날씨처럼 다른 원인으로 생기는 정체는 이 시뮬레이션에 없어요.</small>
     </section>

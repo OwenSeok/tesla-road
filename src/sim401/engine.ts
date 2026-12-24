@@ -1,4 +1,4 @@
-import { INTERCHANGES, ROAD, entryX, exitX } from './road';
+import { INTERCHANGES, LINKS, OFFS, ROAD, SEGS, START_FLOW, type Off, type Portal, type RoadId, type Seg } from './road';
 
 /** human = 지금의 401 (사람 운전), tesla = 모든 차가 V2V로 연결된 테슬라 */
 export type Fleet = 'human' | 'tesla';
@@ -8,8 +8,14 @@ export interface Vehicle {
   x: number;
   v: number;
   a: number;
-  /** 0 = 1차선(왼쪽), 1, 2 = 3차선, 3 = 가속 차로 */
+  /** 도로와 차로 칸, 그 칸의 열린 구간. lane은 전체 차로 목록에서의 번호 */
+  road: RoadId;
+  slot: number;
   lane: number;
+  seg: Seg;
+  /** 갈라지기 전 본선에서 갈 곳, 그리고 앞으로 나갈 갈림길들 */
+  side: 'E' | 'C';
+  plan: Off[];
   /** 화면용 연속 차선 좌표 */
   y: number;
   len: number;
@@ -30,11 +36,13 @@ export interface Vehicle {
   /** 사람의 반응 지연: 조금 전에 정한 가속도를 지금 실행한다 */
   pending: number[];
   mood: number;
+  /** 급행 ↔ 일반을 옮긴 적이 있다 */
+  switched: boolean;
 }
 
 export interface Params {
   fleet: Fleet;
-  /** 본선 시작점 교통량 (대/시, 3개 차로 합) */
+  /** 교통량 배율: 1 = road.ts에 적은 러시아워 */
   demand: number;
   truckShare: number;
   seed: number;
@@ -74,35 +82,114 @@ export interface Metrics {
   /** 427 → Yonge 전 구간을 달린 차의 통행시간 합(s)과 대수 */
   throughTime: number;
   throughCount: number;
+  /** 전 구간을 급행으로만, 일반으로만 달린 차 */
+  expressTime: number;
+  expressCount: number;
+  collectorTime: number;
+  collectorCount: number;
 }
 
 /** V2V 합류: 자리를 내줄 차를 찾는 범위(m), 부드러운 감속 한도(m/s²), 진입 차가 지키는 옆 차선 대비 속도 */
-const PAIR = { range: 90, brake: 1.5, keepPace: 0.8 };
-const LANES = ROAD.lanes;
-const ACC = LANES;
+export const PAIR = { range: 90, brake: 1.5, keepPace: 0.8, floor: 5, within: 700, weave: 200, prepare: 3000, humanPrepare: 1500 };
+/** 갈라지는 곳에서 급행을 고르는 비율 (목적지별 가정값). near = Keele~Allen, far = Avenue~Yonge */
+export const SPLIT = { through: 0.7, hwy400: 0.45, near: 0.45, far: 0.7, toExpress: 0.7, fromLeft: 0.15, fromRight: -0.35 };
 const N = INTERCHANGES.length;
+
+/** 도로·칸 → 전체 차로 번호 */
+const IDS = new Map<string, number>();
+export const LANE_SEGS: Seg[][] = [];
+for (const g of SEGS) {
+  const k = `${g.road}${g.slot}`;
+  if (!IDS.has(k)) {
+    IDS.set(k, LANE_SEGS.length);
+    LANE_SEGS.push([]);
+  }
+  LANE_SEGS[IDS.get(k)!].push(g);
+}
+const TABLE = {} as Record<RoadId, number[]>;
+for (const g of SEGS) (TABLE[g.road] ??= [])[g.slot] = IDS.get(`${g.road}${g.slot}`)!;
+const laneId = (road: RoadId, slot: number): number => TABLE[road][slot] ?? -1;
+const segAt = (lane: number, x: number): Seg | undefined => LANE_SEGS[lane].find((g) => x >= g.from && x < g.to);
+/** 가속 차로 옆 차로: 테슬라가 미리 비워 줄 구간 */
+const BESIDE: { from: number; to: number }[][] = LANE_SEGS.map(() => []);
+for (const g of SEGS) if (g.end === 'merge') BESIDE[laneId(g.road, g.slot + g.dir)]?.push({ from: g.from - 700, to: g.to });
+
+/** 이 구간으로 이어져 들어오는 차로 */
+const FEEDER = new Map<Seg, number>();
+for (const g of SEGS) {
+  if (!g.next) continue;
+  const to = LANE_SEGS[laneId(...g.next)].find((t) => t.from === g.to);
+  if (to) FEEDER.set(to, laneId(g.road, g.slot));
+}
+
+for (const o of LINKS)
+  o.slots.forEach((slot, k) => {
+    const seg = LANE_SEGS[laneId(o.link!, k)][0];
+    if (!FEEDER.has(seg)) FEEDER.set(seg, laneId(o.road, slot));
+  });
+
+export interface Snapshot {
+  time: number;
+  cars: number[][];
+}
+
+interface Queue {
+  flow: number;
+  portal: Portal;
+  /** 들어온 나들목, -1 = 본선 시작 */
+  from: number;
+  specs: Spec[];
+}
 
 export class Corridor {
   time = 0;
-  lanes: Vehicle[][] = [[], [], [], []];
+  lanes: Vehicle[][] = LANE_SEGS.map(() => []);
   m: Metrics;
   private step_ = 0;
   private nextId = 1;
   private seed: number;
-  /** 0 = 본선, i+1 = 나들목 i의 진입로 */
-  private queues: Spec[][] = Array.from({ length: N + 1 }, () => []);
-  private due: number[] = [];
-  private flows: number[];
+  private queues: Queue[];
+  private due: number[];
+  /** 나들목마다 지나가는 차가 나갈 확률 */
+  private leave: number[] = [];
 
   constructor(readonly p: Params) {
     this.seed = p.seed >>> 0;
-    this.flows = [p.demand, ...INTERCHANGES.map((i) => p.demand * i.share)];
-    this.due = this.flows.map((f) => this.interval(f));
+    let flow = START_FLOW;
+    for (const it of INTERCHANGES) {
+      // Islington 출구는 Hwy 409 합류보다 앞이라 409에서 온 차는 나갈 수 없다
+      this.leave.push(it.off / flow);
+      flow += it.on - it.off;
+    }
+    const start: Portal = { road: 'M', x: 0, slots: [0, 1, 2, 3], v: 27, share: 1 };
+    this.queues = [{ flow: START_FLOW * p.demand, portal: start, from: -1, specs: [] }];
+    INTERCHANGES.forEach((it, from) => it.ons.forEach((portal) => this.queues.push({ flow: it.on * portal.share * p.demand, portal, from, specs: [] })));
+    this.due = this.queues.map((q) => this.interval(q.flow));
     this.m = this.blank();
   }
 
   private blank(): Metrics {
-    return { time: 0, active: 0, waiting: 0, finished: 0, missed: 0, crashes: 0, vkt: 0, vht: 0, throughTime: 0, throughCount: 0 };
+    return { time: 0, active: 0, waiting: 0, finished: 0, missed: 0, crashes: 0, vkt: 0, vht: 0, throughTime: 0, throughCount: 0, expressTime: 0, expressCount: 0, collectorTime: 0, collectorCount: 0 };
+  }
+
+  /** 지금 도로 위의 차들을 저장한다 (화면을 바로 열기 위한 것) */
+  save(): Snapshot {
+    const r = (n: number) => Math.round(n * 100) / 100;
+    const cars = this.lanes.flatMap((L) =>
+      L.map((c) => [c.lane, r(c.x), r(c.v), c.truck ? 1 : 0, r(c.v0), r(c.T), r(c.gapT), c.exit, c.entry, r(c.born), c.side === 'E' ? 1 : 0, c.switched ? 1 : 0, ...c.plan.map((o) => OFFS.indexOf(o))]),
+    );
+    return { time: this.time, cars };
+  }
+  load(s: Snapshot): void {
+    this.time = s.time;
+    for (const L of this.lanes) L.length = 0;
+    for (const [lane, x, v, truck, v0, T, gapT, exit, entry, born, side, switched, ...plan] of s.cars) {
+      const seg = segAt(lane, x) ?? LANE_SEGS[lane].find((g) => g.to > x)!;
+      this.lanes[lane].push({
+        id: this.nextId++, x, v, a: 0, road: seg.road, slot: seg.slot, lane, seg, side: side ? 'E' : 'C', plan: plan.map((i) => OFFS[i]), y: seg.slot,
+        len: truck ? 18 : 4.7, truck: !!truck, v0, T, gapT, aMax: truck ? 0.7 : 1.5, exit, entry, born, cooldown: 0, coop: Infinity, pending: [], mood: 0, switched: !!switched,
+      });
+    }
   }
 
   /** 준비 운전이 끝난 뒤 측정을 새로 시작한다 */
@@ -124,11 +211,11 @@ export class Corridor {
     return perHour > 0 ? (-Math.log(1 - this.rnd()) * 3600) / perHour : Infinity;
   }
 
-  private spec(from: number): Spec {
+  private spec(q: Queue): Spec {
     let exit = -1;
     // 들어온 곳 다음 나들목부터 차례로, 그곳의 비율만큼 나간다
-    for (let i = from; i < N; i++) {
-      if (this.rnd() < INTERCHANGES[i].share) {
+    for (let i = q.from + 1; i < N; i++) {
+      if (this.rnd() < this.leave[i] && this.route(q.portal.road, q.portal.x, i)) {
         exit = i;
         break;
       }
@@ -136,16 +223,64 @@ export class Corridor {
     return { exit, truck: this.rnd() < this.p.truckShare, born: this.time };
   }
 
-  private make(s: Spec, x: number, v: number, lane: number, entry: number): Vehicle {
+  /** 지금 도로에서 목적지까지 거쳐야 할 갈림길. 갈 수 없으면 null */
+  private route(road: RoadId, x: number, exit: number): Off[] | null {
+    if (exit < 0) return [];
+    const direct = OFFS.find((o) => o.exit === exit && (o.road === road || road === 'M') && o.x > x);
+    if (direct) return [direct];
+    const goal = OFFS.find((o) => o.exit === exit && o.road === 'C');
+    if (road !== 'E' || !goal) return null;
+    // 급행에서는 목적지 바로 앞 연결로로 일반 차로에 들어간다
+    const link = OFFS.filter((o) => o.road === 'E' && o.link && o.x > x && o.x + 700 < goal.x).pop();
+    return link ? [link, goal] : null;
+  }
+
+  /** 출발할 때의 길: 급행과 일반 중 어디로 갈지 */
+  private plan(road: RoadId, x: number, exit: number): { side: 'E' | 'C'; plan: Off[] } {
+    let side: 'E' | 'C' = road === 'E' ? 'E' : 'C';
+    let at = road;
+    if (road === 'M') {
+      const name = exit < 0 ? 'through' : INTERCHANGES[exit].name;
+      const p = exit < 0 ? SPLIT.through : name === 'Hwy 400' ? SPLIT.hwy400 : name === 'Islington Ave' || name === 'Weston Rd' ? 0 : exit < 9 ? SPLIT.near : SPLIT.far;
+      // 오른쪽에서 들어온 차는 가까운 일반 차로를, 처음부터 본선에 있던 차는 급행을 더 고른다
+      side = p > 0 && this.rnd() < p + (x > 0 ? SPLIT.fromRight : SPLIT.fromLeft) ? 'E' : 'C';
+      if (name === 'Dixon Rd') return { side, plan: this.route('M', x, exit)! };
+      at = side;
+    }
+    const plan = this.route(at, x, exit) ?? [];
+    // 일반 차로로 들어온 장거리 차는 연결로에서 급행으로 옮긴다
+    if (at === 'C' && exit < 0) {
+      const link = OFFS.find((o) => o.road === 'C' && o.link && o.x > x + 1200);
+      if (link && this.rnd() < SPLIT.toExpress) return { side, plan: [link] };
+    }
+    return { side, plan };
+  }
+
+  /** 갈림길을 놓쳤거나 잘못 들어섰을 때 다시 정한다 */
+  private replan(c: Vehicle): void {
+    if (c.exit >= 0) this.m.missed++;
+    while (c.exit >= 0) {
+      const p = this.route(c.road, c.x, c.exit);
+      if (p) {
+        c.plan = p;
+        return;
+      }
+      c.exit = c.exit + 1 < N ? c.exit + 1 : -1;
+    }
+    c.plan = [];
+  }
+
+  private make(s: Spec, x: number, v: number, road: RoadId, slot: number, entry: number): Vehicle {
+    const lane = laneId(road, slot);
     const human = this.p.fleet === 'human';
     const n = Math.max(-2, Math.min(2, this.normal()));
     const mean = human ? (this.p.humanT ?? DRIVER.humanT) : (this.p.teslaT ?? DRIVER.teslaT);
     const T = Math.max(0.7, (s.truck ? mean + 0.4 : mean) + (human ? 0.25 * n : 0));
     return {
-      id: this.nextId++, x, v, a: 0, lane, y: lane, len: s.truck ? 18 : 4.7, truck: s.truck,
+      id: this.nextId++, x, v, a: 0, road, slot, lane, seg: segAt(lane, x)!, ...this.plan(road, x, s.exit), y: slot, len: s.truck ? 18 : 4.7, truck: s.truck,
       // 희망 속도는 두 쪽 모두 같은 분포를 쓴다 (승용차 평균 108, 트럭 98 km/h)
       v0: ((s.truck ? 98 : 108) + (s.truck ? 4 : 7) * Math.max(-2, Math.min(2, this.normal()))) / 3.6,
-      T, gapT: T, aMax: s.truck ? 0.7 : 1.5, exit: s.exit, entry, born: s.born, cooldown: 2, coop: Infinity, pending: [], mood: 0,
+      T, gapT: T, aMax: s.truck ? 0.7 : 1.5, exit: s.exit, entry, born: s.born, cooldown: 2, coop: Infinity, pending: [], mood: 0, switched: false,
     };
   }
 
@@ -163,7 +298,8 @@ export class Corridor {
   }
 
   private idm(c: Vehicle, gap: number, dv: number, T = c.gapT): number {
-    const free = 1 - Math.pow(c.v / c.v0, 4);
+    const r = (c.v / c.v0) * (c.v / c.v0);
+    const free = 1 - r * r;
     if (gap === Infinity) return c.aMax * free;
     const s = DRIVER.s0 + Math.max(0, c.v * T + (c.v * dv) / (2 * Math.sqrt(c.aMax * DRIVER.b)));
     const q = s / Math.max(gap, 0.2);
@@ -173,78 +309,136 @@ export class Corridor {
     return lead ? this.idm(c, lead.x - lead.len - c.x, c.v - lead.v, T) : this.idm(c, Infinity, 0);
   }
 
-  private spawn(): void {
-    const dt = DRIVER.dt;
-    for (let q = 0; q <= N; q++) {
-      this.due[q] -= dt;
-      while (this.due[q] <= 0) {
-        this.queues[q].push(this.spec(q));
-        this.due[q] += this.interval(this.flows[q]);
-      }
+  /** 같은 차로의 앞차. 차로가 다른 도로로 이어지면 그쪽의 맨 뒤 차까지 본다 */
+  private leader(c: Vehicle, i: number): Vehicle | undefined {
+    const L = this.lanes[c.lane];
+    const lead = L[i - 1];
+    const same = lead && lead.seg === c.seg ? lead : undefined;
+    const off = c.plan[0];
+    // 곧 갈라져 나갈 차는 연결로의 맨 뒤 차를 본다
+    if (off?.link && off.road === c.road && off.x - c.x < 150 && off.slots.includes(c.slot)) {
+      const o = this.last(laneId(off.link, off.slots.indexOf(c.slot)), off.x);
+      if (o && (!same || o.x - o.len < same.x - same.len)) return o;
     }
-    // 본선: 가장 여유 있는 차선부터 넣는다 (트럭은 1차선 금지)
-    for (let tries = 0; tries < LANES && this.queues[0].length; tries++) {
-      const s = this.queues[0][0];
-      let best = -1;
-      let room = 0;
-      for (let l = s.truck ? 1 : 0; l < LANES; l++) {
-        const last = this.lanes[l][this.lanes[l].length - 1];
-        const r = last ? last.x - last.len : 1e9;
-        if (r > room) [room, best] = [r, l];
-      }
-      const last = best >= 0 ? this.lanes[best][this.lanes[best].length - 1] : undefined;
-      const v = last ? Math.min(27, last.v + 1) : 27;
-      if (best < 0 || room < DRIVER.s0 + v * 1.1) break;
-      this.queues[0].shift();
-      this.lanes[best].push(this.make(s, 0, v, best, -1));
-    }
-    for (let i = 0; i < N; i++) {
-      const s = this.queues[i + 1][0];
-      if (!s) continue;
-      const x = entryX(i);
-      const k = this.indexBehind(ACC, x);
-      const ahead = this.lanes[ACC][k - 1];
-      const inZone = ahead && ahead.x < x + ROAD.accelLane + 1 ? ahead : undefined;
-      if (inZone && inZone.x - inZone.len - x < 8) continue;
-      this.queues[i + 1].shift();
-      const v = inZone ? Math.min(20, inZone.v + 2) : 20;
-      this.lanes[ACC].splice(k, 0, this.make(s, x, v, ACC, i));
-    }
+    if (same || c.seg.end !== 'jump' || c.seg.to - c.x > 300) return same;
+    return this.last(laneId(...c.seg.next!), c.seg.to);
+  }
+  private last(lane: number, from: number): Vehicle | undefined {
+    const L = this.lanes[lane];
+    let k = this.indexBehind(lane, from - 60) - 1;
+    while (k >= 0 && L[k].seg.from < from - 1) k--;
+    return k >= 0 && L[k].x < from + 400 ? L[k] : undefined;
   }
 
-  private accelEnd(c: Vehicle): number {
-    return entryX(c.entry) + ROAD.accelLane;
+  /** 옆 차로에서 바로 앞과 바로 뒤에 올 차. 도로가 이어지는 경계 너머까지 본다 */
+  private neighbours(lane: number, seg: Seg, x: number): [Vehicle | undefined, Vehicle | undefined] {
+    const L = this.lanes[lane];
+    const k = this.indexBehind(lane, x);
+    let nl: Vehicle | undefined = L[k - 1]?.seg === seg ? L[k - 1] : undefined;
+    let nf: Vehicle | undefined = L[k]?.seg === seg ? L[k] : undefined;
+    if (!nl && seg.next && seg.to - x < 300) nl = this.last(laneId(...seg.next), seg.to);
+    // 막 연결로로 갈라져 나간 앞차의 꼬리가 아직 이 차로에 걸쳐 있을 수 있다
+    for (const o of LINKS) {
+      if (o.road !== seg.road || o.x < x || o.x - x > 100 || !o.slots.includes(seg.slot)) continue;
+      const gone = this.last(laneId(o.link!, o.slots.indexOf(seg.slot)), o.x);
+      if (gone && (!nl || gone.x - gone.len < nl.x - nl.len)) nl = gone;
+    }
+    if (!nf && x - seg.from < 150) {
+      const feeder = FEEDER.get(seg);
+      if (feeder !== undefined) nf = this.lanes[feeder][this.indexBehind(feeder, seg.from + 1)];
+    }
+    return [nl, nf];
+  }
+
+  private spawn(): void {
+    const dt = DRIVER.dt;
+    this.queues.forEach((q, i) => {
+      this.due[i] -= dt;
+      while (this.due[i] <= 0) {
+        q.specs.push(this.spec(q));
+        this.due[i] += this.interval(q.flow);
+      }
+      const { road, x, slots } = q.portal;
+      // 가장 여유 있는 차로부터 넣는다 (트럭은 맨 왼쪽 차로 금지)
+      for (let tries = 0; tries < slots.length && q.specs.length; tries++) {
+        const s = q.specs[0];
+        let best = -1;
+        let room = 0;
+        let lead: Vehicle | undefined;
+        for (const slot of slots) {
+          if (s.truck && slot === 0) continue;
+          const o = this.last(laneId(road, slot), x);
+          const r = o ? o.x - o.len - x : 400;
+          if (r > room) [room, best, lead] = [r, slot, o];
+        }
+        const v = lead ? Math.min(q.portal.v, lead.v + (q.from < 0 ? 1 : 2)) : q.portal.v;
+        if (best < 0 || room < (q.from < 0 || slots.length > 1 ? DRIVER.s0 + v * 1.1 : 8)) break;
+        q.specs.shift();
+        const lane = laneId(road, best);
+        this.lanes[lane].splice(this.indexBehind(lane, x), 0, this.make(s, x, v, road, best, q.from));
+      }
+    });
+  }
+
+  /** 이 차로 끝까지 가도 되는가 */
+  private wants(c: Vehicle, g: Seg): boolean {
+    if (g.end === 'end') return true;
+    if (g.road === 'M' && g.end === 'jump') return g.next![0] === c.side || c.plan[0]?.road === 'M';
+    if (g.end === 'jump' && g.road !== 'E' && g.road !== 'C') return true;
+    const off = c.plan[0];
+    return !!off && off.road === g.road && off.x <= g.to + 1 && off.slots.includes(g.slot);
   }
 
   /** 꼭 옮겨야 하는 방향(+1 오른쪽, -1 왼쪽)과 남은 거리 */
   private must(c: Vehicle): { dir: number; left: number } | null {
-    if (c.lane === ACC) return { dir: -1, left: this.accelEnd(c) - c.x };
-    if (c.exit >= 0 && c.lane < LANES - 1) {
-      const left = exitX(c.exit) - c.x;
-      const need = LANES - 1 - c.lane;
-      const range = 1500;
-      if (left < range * need) return { dir: 1, left: left / need };
+    const g = c.seg;
+    const end = g.to - c.x;
+    if (g.end === 'merge') return end < 1000 || g.to - g.from < 1000 ? { dir: g.dir, left: end } : null;
+    let dir = 0;
+    let need = 0;
+    let left = Infinity;
+    const off = c.plan[0];
+    if (off && off.road === c.road) {
+      const lo = Math.min(...off.slots);
+      const hi = Math.max(...off.slots);
+      [dir, need, left] = c.slot < lo ? [1, lo - c.slot, off.x - c.x] : c.slot > hi ? [-1, c.slot - hi, off.x - c.x] : [0, 0, Infinity];
+    } else if (c.road === 'M') {
+      [dir, need, left] = c.side === 'E' && c.slot > 2 ? [-1, c.slot - 2, end] : c.side === 'C' && c.slot < 3 ? [1, 3 - c.slot, end] : [0, 0, Infinity];
     }
-    return null;
+    let toward = dir !== 0;
+    // 이 차로가 먼저 다른 곳으로 빠지면 그것부터 피한다
+    if (end < left / Math.max(1, need) && !this.wants(c, g)) [dir, need, left, toward] = [g.dir, 1, end, false];
+    if (!dir || left > (this.p.fleet === 'tesla' ? PAIR.prepare : PAIR.humanPrepare) * need) return null;
+    // 옆 차로가 아직 열리지 않았거나 곧 끝나는 진입 차로면 기다린다
+    const to = laneId(c.road, c.slot + dir);
+    const seg = to < 0 ? undefined : segAt(to, c.x);
+    if (!seg || seg.end === 'merge') return null;
+    // 나갈 곳보다 먼저 다른 곳으로 빠지는 차로에도 들어가지 않는다
+    if (toward && off?.road === c.road && seg.to < off.x - 1) return null;
+    return { dir, left: left / need };
   }
 
   private tryChange(c: Vehicle, i: number): boolean {
     const tesla = this.p.fleet === 'tesla';
     const must = this.must(c);
     const here = this.lanes[c.lane];
-    const lead = here[i - 1];
-    const back = here[i + 1];
-    const now = this.follow(c, c.lane === ACC && lead && lead.entry !== c.entry ? undefined : lead);
+    const lead = this.leader(c, i);
+    const back = here[i + 1]?.seg === c.seg ? here[i + 1] : undefined;
+    const now = this.follow(c, lead);
+    const beside = tesla && !must ? this.beside(c.lane, c.x) : false;
     let best = -1;
     let gain = 0;
     for (const dir of must ? [must.dir] : [-1, 1]) {
-      const to = c.lane + dir;
-      if (to < 0 || to >= LANES || (c.truck && to === 0)) continue;
-      // 곧 나갈 차는 왼쪽으로 가지 않는다
-      if (!must && dir < 0 && c.exit >= 0 && exitX(c.exit) - c.x < 2500) continue;
-      const k = this.indexBehind(to, c.x);
-      const nl = this.lanes[to][k - 1];
-      const nf = this.lanes[to][k];
+      const slot = c.slot + dir;
+      const to = laneId(c.road, slot);
+      const seg = to < 0 ? undefined : segAt(to, c.x);
+      if (!seg || (c.truck && slot === 0 && c.road !== 'C' && !must)) continue;
+      // 곧 끝나거나 다른 곳으로 빠지는 차로에는 들어가지 않는다
+      if (!must && ((seg.end === 'merge' && seg.to - c.x < 1200) || (seg.to - c.x < 1800 && !this.wants(c, seg)))) continue;
+      // 곧 나갈 차는 나가는 차로에서 멀어지지 않는다
+      const off = c.plan[0];
+      if (!must && off && off.road === c.road && off.x - c.x < 2500 && !off.slots.includes(slot)) continue;
+      const [nl, nf] = this.neighbours(to, seg, c.x);
       const gapF = nl ? nl.x - nl.len - c.x : Infinity;
       const gapB = nf ? c.x - c.len - nf.x : Infinity;
       if (gapF < 1.5 || gapB < 1.5) continue;
@@ -255,7 +449,7 @@ export class Corridor {
       const theirs = nf ? this.follow(nf, c, must ? DRIVER.minT + 0.2 : nf.gapT) : 0;
       if (mine < -safe || theirs < -safe) continue;
       if (must) {
-        best = to;
+        best = slot;
         break;
       }
       const theirsNow = nf ? this.follow(nf, nl) : 0;
@@ -263,17 +457,17 @@ export class Corridor {
       const backThen = back ? this.follow(back, lead) : 0;
       const polite = tesla ? 0.5 : 0.15;
       let g = mine - now + polite * (theirs - theirsNow + backThen - backNow);
-      // 테슬라: 진입로 앞에서는 계속 갈 차가 V2V로 미리 3차선을 비워 준다
-      if (tesla && this.nearEntry(c.x)) g += to === LANES - 1 ? -0.4 : c.lane === LANES - 1 ? 0.3 : 0;
-      if (g > 0.2 && g > gain) [best, gain] = [to, g];
+      // 테슬라: 진입로 앞에서는 계속 갈 차가 V2V로 미리 옆 차로를 비워 준다
+      if (tesla) g += this.beside(to, c.x) ? -0.4 : beside ? 0.3 : 0;
+      if (g > 0.2 && g > gain) [best, gain] = [slot, g];
     }
     if (best < 0) return false;
     here.splice(i, 1);
-    const k = this.indexBehind(best, c.x);
-    const nl = this.lanes[best][k - 1];
-    const nf = this.lanes[best][k];
-    this.lanes[best].splice(k, 0, c);
-    c.lane = best;
+    c.slot = best;
+    c.lane = laneId(c.road, best);
+    c.seg = segAt(c.lane, c.x)!;
+    const [nl, nf] = this.neighbours(c.lane, c.seg, c.x);
+    this.lanes[c.lane].splice(this.indexBehind(c.lane, c.x), 0, c);
     c.cooldown = must ? 1.5 : 5;
     const relax = (f: Vehicle, l: Vehicle | undefined) => {
       if (l) f.gapT = Math.min(f.gapT, Math.max(DRIVER.minT, (l.x - l.len - f.x - DRIVER.s0) / Math.max(f.v, 1)));
@@ -283,23 +477,23 @@ export class Corridor {
     return true;
   }
 
-  private nearEntry(x: number): boolean {
-    for (let i = 0; i < N; i++) {
-      const d = entryX(i) - x;
-      if (d > -ROAD.accelLane && d < 700) return true;
-    }
+  private beside(lane: number, x: number): boolean {
+    for (const b of BESIDE[lane]) if (x > b.from && x < b.to) return true;
     return false;
   }
 
   /** V2V 지퍼 합류: 끼어들 차와 양보할 차를 한 대씩 짝지어 부드럽게 속도를 맞춘다 */
   private pair(): void {
     const taken = new Set<number>();
-    for (let l = 0; l <= ACC; l++) {
-      for (const c of this.lanes[l]) {
+    for (const lane of this.lanes) {
+      for (const c of lane) {
         const must = this.must(c);
-        if (!must || must.left > 700) continue;
-        const to = this.lanes[c.lane + must.dir];
-        let k = this.indexBehind(c.lane + must.dir, c.x);
+        if (!must || must.left > (c.seg.end === 'merge' ? PAIR.within : PAIR.weave)) continue;
+        const id = laneId(c.road, c.slot + must.dir);
+        const seg = segAt(id, c.x);
+        if (!seg) continue;
+        const to = this.lanes[id];
+        let k = this.indexBehind(id, c.x);
         const passes = (g: Vehicle) => {
           const d = c.x - g.x;
           if (d < 3 || taken.has(g.id)) return true;
@@ -307,10 +501,11 @@ export class Corridor {
           return c.v < 5 && g.v < 3 && d < c.len + 2;
         };
         while (k < to.length && c.x - to[k].x < PAIR.range && passes(to[k])) k++;
-        const ahead = to[k - 1];
-        const giver = to[k];
+        const ahead = to[k - 1]?.seg === seg ? to[k - 1] : undefined;
+        const giver = to[k]?.seg === seg ? to[k] : undefined;
         // 옆 차선보다 느려지면서까지 맞추지는 않는다 (느려질수록 끼어들기 어렵다)
-        if (ahead && c.v > ahead.v * (c.lane === ACC ? PAIR.keepPace : 0.95)) c.coop = Math.min(c.coop, Math.max(-PAIR.brake, this.follow(c, ahead, DRIVER.minT)));
+        // 자리를 찾겠다고 멈춰 서면 뒤가 모두 막히므로 floor 아래로는 늦추지 않는다
+        if (ahead && c.v > Math.max(PAIR.floor, ahead.v * (c.seg.end === 'merge' ? PAIR.keepPace : 0.95))) c.coop = Math.min(c.coop, Math.max(-PAIR.brake, this.follow(c, ahead, DRIVER.minT)));
         if (giver && c.x - giver.x < PAIR.range) {
           taken.add(giver.id);
           giver.coop = Math.min(giver.coop, Math.max(-PAIR.brake, this.follow(giver, c, DRIVER.minT)));
@@ -327,7 +522,7 @@ export class Corridor {
     this.spawn();
 
     // 차선 변경은 차마다 1초에 한 번씩 엇갈려 판단한다
-    for (let l = 0; l <= ACC; l++) {
+    for (let l = 0; l < this.lanes.length; l++) {
       for (let i = 0; i < this.lanes[l].length; i++) {
         const c = this.lanes[l][i];
         if ((c.id + this.step_) % 4 || c.cooldown > 0) continue;
@@ -340,14 +535,14 @@ export class Corridor {
       this.pair();
     }
 
-    for (let l = 0; l <= ACC; l++) {
-      const L = this.lanes[l];
+    for (const L of this.lanes) {
       for (let i = 0; i < L.length; i++) {
         const c = L[i];
-        const lead = l === ACC && L[i - 1]?.entry !== c.entry ? undefined : L[i - 1];
-        let a = this.follow(c, lead);
+        let a = this.follow(c, this.leader(c, i));
         const must = this.must(c);
-        if (l === ACC) a = Math.min(a, this.idm(c, this.accelEnd(c) - c.x, c.v, 0.3));
+        if (c.seg.end === 'merge') {
+          if (c.seg.to - c.x < 350) a = Math.min(a, this.idm(c, c.seg.to - c.x, c.v, 0.3));
+        }
         // 출구가 코앞인데 못 옮겼으면 속도를 늦춰 자리를 찾는다
         else if (must && must.left < 250 && c.v > 14) a = Math.min(a, -1);
         a = Math.min(a, c.coop);
@@ -363,50 +558,101 @@ export class Corridor {
       }
     }
 
-    for (let l = 0; l <= ACC; l++) {
-      const L = this.lanes[l];
+    const moved: { c: Vehicle; road: RoadId; slot: number }[] = [];
+    for (const L of this.lanes) {
       let w = 0;
       for (let i = 0; i < L.length; i++) {
         const c = L[i];
         const v = Math.max(0, c.v + c.a * dt);
+        const from = c.x;
         c.x += ((c.v + v) / 2) * dt;
         this.m.vkt += ((c.v + v) / 2) * dt;
         c.v = v;
         c.gapT = Math.min(c.T, c.gapT + DRIVER.recover * dt);
         c.cooldown = Math.max(0, c.cooldown - dt);
-        c.y += Math.max(-dt / 3, Math.min(dt / 3, c.lane - c.y));
-        const lead = w > 0 ? L[w - 1] : undefined;
-        if (lead && c.x > lead.x - lead.len) {
-          this.m.crashes++;
-          c.x = lead.x - lead.len - 0.5;
-          c.v = Math.min(c.v, lead.v);
-        }
-        if (c.exit >= 0 && l < ACC && c.x >= exitX(c.exit)) {
-          if (l === LANES - 1) {
-            this.m.finished++;
+        c.y += Math.max(-dt / 3, Math.min(dt / 3, c.slot - c.y));
+        const lead = w > 0 && L[w - 1].seg === c.seg ? L[w - 1] : undefined;
+        if (lead && c.x > lead.x - lead.len) this.touch(c, lead);
+        const off = c.plan[0];
+        if (off && off.road === c.road && c.x >= off.x) {
+          const k = off.slots.indexOf(c.slot);
+          if (k >= 0) {
+            c.plan.shift();
+            if (off.link) moved.push({ c, road: off.link, slot: k });
+            else this.m.finished++;
             continue;
           }
-          this.m.missed++;
-          c.exit = c.exit + 1 < N ? c.exit + 1 : -1;
+          this.replan(c);
         }
-        if (c.x >= ROAD.length) {
-          this.m.finished++;
-          if (c.entry < 0) {
-            this.m.throughTime += this.time - c.born;
-            this.m.throughCount++;
+        if (c.x >= c.seg.to) {
+          if (c.seg.end === 'jump') {
+            const [road, slot] = c.seg.next!;
+            moved.push({ c, road, slot });
+            continue;
           }
-          continue;
+          if (c.seg.end === 'exit') {
+            // 못 빠져나와 다른 출구로 밀려 나갔다
+            this.forced(c);
+            continue;
+          }
+          if (c.seg.end === 'end') {
+            this.m.finished++;
+            if (c.entry < 0) {
+              const t = this.time - c.born;
+              this.m.throughTime += t;
+              this.m.throughCount++;
+              if (c.switched) {
+                // 중간에 옮긴 차는 급행·일반 비교에서 뺀다
+              } else if (c.road === 'E') {
+                this.m.expressTime += t;
+                this.m.expressCount++;
+              } else {
+                this.m.collectorTime += t;
+                this.m.collectorCount++;
+              }
+            }
+            continue;
+          }
+          // 합류 차로의 끝: 더 갈 수 없다
+          c.x = Math.min(from, c.seg.to - 0.1);
+          c.v = 0;
         }
         L[w++] = c;
       }
       L.length = w;
     }
+    for (const { c, road, slot } of moved) {
+      const wrong = road !== 'E' && road !== 'C' ? c.seg.end === 'jump' && c.x >= c.seg.to && !!c.plan[0] && c.plan[0].x > c.x && c.plan[0].road === c.road : c.road === 'M' && road !== c.side;
+      if (road !== 'E' && road !== 'C') c.switched = true;
+      c.y += slot - c.slot;
+      c.road = road;
+      c.slot = slot;
+      c.lane = laneId(road, slot);
+      c.seg = segAt(c.lane, c.x) ?? LANE_SEGS[c.lane].find((g) => g.to > c.x)!;
+      const L = this.lanes[c.lane];
+      const k = this.indexBehind(c.lane, c.x);
+      const lead = L[k - 1];
+      if (lead && lead.seg === c.seg && c.x > lead.x - lead.len) this.touch(c, lead);
+      L.splice(this.indexBehind(c.lane, c.x), 0, c);
+      // 연결로를 빠져나오거나 잘못 들어섰으면 남은 길을 확인한다
+      if (wrong || ((road === 'E' || road === 'C') && c.exit >= 0 && c.plan[0]?.road !== road)) this.replan(c);
+    }
     const active = this.lanes.reduce((s, L) => s + L.length, 0);
-    const waiting = this.queues.reduce((s, q) => s + q.length, 0);
+    const waiting = this.queues.reduce((s, q) => s + q.specs.length, 0);
     this.m.vht += ((active + waiting) * dt) / 3600;
     this.m.time += dt;
     this.m.active = active;
     this.m.waiting = waiting;
+  }
+
+  private forced(_c: Vehicle): void {
+    this.m.missed++;
+  }
+
+  private touch(c: Vehicle, lead: Vehicle): void {
+    this.m.crashes++;
+    c.x = lead.x - lead.len - 0.5;
+    c.v = Math.min(c.v, lead.v);
   }
 
   /** 평균 40km/h 아래로 막힌 구간의 길이 (km) */
@@ -414,12 +660,13 @@ export class Corridor {
     return this.profile(500).filter((v) => v !== null && v < 40).length * 0.5;
   }
 
-  /** 구간별 평균 속도 (km/h), 차가 없으면 null */
-  profile(bin = 500): (number | null)[] {
+  /** 구간별 평균 속도 (km/h), 차가 없으면 null. side를 주면 급행 또는 일반만 (갈라지기 전 본선은 함께) */
+  profile(bin = 500, side?: 'E' | 'C'): (number | null)[] {
     const n = Math.ceil(ROAD.length / bin);
     const sum = new Array(n).fill(0);
     const cnt = new Array(n).fill(0);
-    for (let l = 0; l < LANES; l++) for (const c of this.lanes[l]) {
+    for (const L of this.lanes) for (const c of L) {
+      if (side && c.road !== 'M' && c.road !== side) continue;
       const k = Math.min(n - 1, Math.floor(c.x / bin));
       sum[k] += c.v * 3.6;
       cnt[k]++;

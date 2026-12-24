@@ -1,6 +1,6 @@
 import type { Corridor } from './engine';
-import { MAP, spot } from './geo';
-import { INTERCHANGES, ROAD } from './road';
+import { LANE, MAP, collectorSide, sideOf, spot } from './geo';
+import { INTERCHANGES, ROAD, SEGS } from './road';
 import { speedColor } from './speedColor';
 
 /** 지도 중심(m)과 확대 (1m당 픽셀) */
@@ -14,7 +14,6 @@ const C = {
   land: '#1b1e24', park: '#1f2d27', water: '#1b2f40', runway: '#30343c',
   minor: '#2f343d', major: '#424955', motorway: '#5a6375', ramp: '#4d5564', highway: '#687186',
 };
-const LANE = 3.7;
 const BIN = 200;
 /** 이보다 확대하면 차를 한 대씩 그린다 */
 const CARS_AT = 0.28;
@@ -89,6 +88,26 @@ function background(el: HTMLCanvasElement, cam: Camera, dpr: number): HTMLCanvas
     ctx.lineWidth = Math.max(lanes * LANE, 1.6 / cam.z);
     ctx.stroke(p);
   }
+  // 가까이서는 시뮬레이션의 차로를 한 줄씩 그린다
+  if (cam.z >= CARS_AT) {
+    ctx.strokeStyle = '#2a2d33';
+    ctx.lineCap = 'butt';
+    ctx.lineWidth = LANE * 1.08;
+    const [hw, hh] = [bg.width / 2 / k + 100, bg.height / 2 / k + 100];
+    for (const g of SEGS) {
+      ctx.beginPath();
+      let pen = false;
+      for (let x = g.from; ; x = Math.min(g.to, x + 25)) {
+        const s = spot(x, sideOf(g.road, g.slot, x));
+        const seen = Math.abs(s.x - cam.x) < hw && Math.abs(s.y - cam.y) < hh;
+        if (seen && pen) ctx.lineTo(s.x, s.y);
+        else if (seen) ctx.moveTo(s.x, s.y);
+        pen = seen;
+        if (x >= g.to) break;
+      }
+      ctx.stroke();
+    }
+  }
   cache.set(el, { key, bg });
   return bg;
 }
@@ -108,11 +127,11 @@ export function drawMap(el: HTMLCanvasElement, c: Corridor, cam: Camera, focus: 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const sx = (x: number) => W / 2 + (x - cam.x) * cam.z;
   const sy = (y: number) => H / 2 - (y - cam.y) * cam.z;
-  const trace = (from: number, to: number, side: number) => {
+  const trace = (from: number, to: number, side: (x: number) => number) => {
     ctx.beginPath();
     const step = Math.min(50, Math.max(10, 12 / cam.z));
     for (let x = from; ; x = Math.min(to, x + step)) {
-      const s = spot(x, side);
+      const s = spot(x, side(x));
       if (x === from) ctx.moveTo(sx(s.x), sy(s.y));
       else ctx.lineTo(sx(s.x), sy(s.y));
       if (x >= to) break;
@@ -121,21 +140,24 @@ export function drawMap(el: HTMLCanvasElement, c: Corridor, cam: Camera, focus: 
 
   const cars = cam.z >= CARS_AT;
   // 지금 보고 있는 구간
-  ctx.lineCap = 'round';
+  ctx.lineCap = cars ? 'butt' : 'round';
   ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-  ctx.lineWidth = cars ? Math.max(4 * LANE * cam.z + 6, 12) : 13;
-  trace(focus, focus + window_, 0);
+  // 멀리서는 급행과 일반이 겹치지 않게 화면에서 최소 5px 떨어뜨린다
+  const apart = (x: number) => Math.max(collectorSide(x), 5 / cam.z);
+  ctx.lineWidth = cars ? (apart(focus) + 7 * LANE) * cam.z + 6 : 16;
+  trace(focus, focus + window_, (x) => apart(x) / 2);
   ctx.stroke();
 
   ctx.lineCap = 'butt';
   if (cars) {
+    // 강조한 구간의 도로 바닥을 다시 덮는다
     ctx.strokeStyle = '#2a2d33';
-    ctx.lineWidth = Math.max(4 * LANE * cam.z, 8);
-    trace(0, ROAD.length, 0);
+    ctx.lineWidth = (apart(focus) + 7 * LANE) * cam.z;
+    trace(focus, focus + window_, (x) => apart(x) / 2);
     ctx.stroke();
     for (const L of c.lanes) {
       for (const v of L) {
-        const s = spot(v.x + v.v * ahead - v.len / 2, (v.y - 1) * LANE);
+        const s = spot(v.x + v.v * ahead - v.len / 2, sideOf(v.road, v.y, v.x));
         const [x, y] = [sx(s.x), sy(s.y)];
         if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
         const len = Math.max(v.len * cam.z, v.truck ? 7 : 3.5);
@@ -149,25 +171,26 @@ export function drawMap(el: HTMLCanvasElement, c: Corridor, cam: Camera, focus: 
       }
     }
   } else {
-    ctx.lineWidth = 7;
-    c.profile(BIN).forEach((v, i) => {
-      ctx.strokeStyle = speedColor(v);
-      trace(i * BIN, Math.min(ROAD.length, (i + 1) * BIN + 25), 0);
-      ctx.stroke();
-    });
+    ctx.lineWidth = 4.5;
+    for (const side of ['E', 'C'] as const)
+      c.profile(BIN, side).forEach((v, i) => {
+        ctx.strokeStyle = speedColor(v);
+        trace(i * BIN, Math.min(ROAD.length, (i + 1) * BIN + 25), side === 'E' ? () => 0 : apart);
+        ctx.stroke();
+      });
   }
 
   // 이름: 큰 나들목부터, 겹치면 뺀다
   ctx.font = '600 11px system-ui, "Malgun Gothic", sans-serif';
   ctx.textBaseline = 'middle';
   const boxes: number[][] = [];
-  const names = [{ name: 'Hwy 427', x: 0, share: 1 }, ...INTERCHANGES.map((i) => (i.name === 'Yonge St' ? { ...i, share: 1 } : i))];
-  for (const it of names.sort((a, b) => b.share - a.share)) {
+  const names = INTERCHANGES.map((i) => ({ name: i.name, x: i.x, rank: i.name.startsWith('Hwy') || i.name === 'Yonge St' ? 1e5 : i.off + i.on }));
+  for (const it of names.sort((a, b) => b.rank - a.rank)) {
     const s = spot(it.x);
     const [x, y] = [sx(s.x), sy(s.y)];
     if (x < 0 || y < 0 || x > W || y > H) continue;
     const w = ctx.measureText(it.name).width + 10;
-    const off = 16 + (cars ? 2 * LANE * cam.z : 0);
+    const off = 16 + (cars ? 3 * LANE * cam.z : 0);
     // 도로 위쪽 왼편에 두고, 자리가 없으면 아래쪽 오른편
     const spots = [[x - w - 4, y - off - 8], [x + 6, y + off - 8], [x - w / 2, y - off - 14], [x - w / 2, y + off]];
     const box = spots.map(([l, t]) => [l, t, l + w, t + 17]).find((b) => b[0] >= 2 && b[1] >= 2 && b[2] <= W - 2 && b[3] <= H - 18 && !boxes.some((o) => b[0] < o[2] + 3 && b[2] > o[0] - 3 && b[1] < o[3] + 2 && b[3] > o[1] - 2));

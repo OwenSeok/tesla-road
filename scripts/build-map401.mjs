@@ -93,6 +93,29 @@ const CROSS = {
 };
 const crossings = Object.fromEntries(Object.entries(CROSS).map(([n, m]) => [n, crossing(m)]).filter(([, v]) => v !== null).map(([n, v]) => [n, Math.round(v)]));
 
+// 급행 본선에서 오른쪽으로 일반 차로(Collector) 중심까지의 거리: 427 교차점부터 100m마다
+const collectors = main.filter((w) => w.tags.name?.includes('Collector') && point(w.geometry.at(-1))[0] > point(w.geometry[0])[0]).map((w) => w.geometry.map(point));
+const collector = [];
+for (let d = 0; d <= 18500; d += 100) {
+  const D = crossings['Hwy 427'] + d;
+  let i = 1;
+  while (i < at.length - 1 && at[i] < D) i++;
+  const len = at[i] - at[i - 1];
+  const [ux, uy] = [(line[i][0] - line[i - 1][0]) / len, (line[i][1] - line[i - 1][1]) / len];
+  const [px, py] = [line[i - 1][0] + ux * (D - at[i - 1]), line[i - 1][1] + uy * (D - at[i - 1])];
+  let best = Infinity;
+  for (const g of collectors)
+    for (let j = 1; j < g.length; j++) {
+      const f = (q) => (q[0] - px) * ux + (q[1] - py) * uy;
+      const r = (q) => (q[0] - px) * uy - (q[1] - py) * ux;
+      const [a, b] = [f(g[j - 1]), f(g[j])];
+      if (a > 0 === b > 0) continue;
+      const side = r(g[j - 1]) + ((r(g[j]) - r(g[j - 1])) * -a) / (b - a);
+      if (side > 3 && side < best && side < 150) best = side;
+    }
+  collector.push(best === Infinity ? null : Math.round(best * 10) / 10);
+}
+
 const links = (test, tol) => roads.filter(test).map((w) => flat(w, tol));
 const closed = (w) => key(w.geometry[0]) === key(w.geometry.at(-1));
 const size = (w) => {
@@ -104,6 +127,7 @@ const out = {
   attribution: '© OpenStreetMap contributors',
   line: simplify(line, 1.5).flatMap((q) => q.map((n) => Math.round(n * 10) / 10)),
   crossings,
+  collector,
   highway: main.map((w) => [Number(w.tags.lanes ?? 3), ...flat(w, 3)]),
   motorway: links((w) => w.tags.highway === 'motorway' && !is401(w), 5),
   ramp: links((w) => /_link$/.test(w.tags.highway) || w.tags.highway === 'trunk', 5),

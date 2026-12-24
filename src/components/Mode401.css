@@ -134,7 +134,7 @@
 .m401-lanes {
   display: block;
   width: 100%;
-  height: 142px;
+  height: 196px;
   margin-top: 8px;
 }
 .m401-zoom {
@@ -252,7 +252,7 @@
 .why-bars .base i {
   background: #e5383b;
 }
-.why-bars .all i {
+.why-bars .quick i {
   background: #2fbf71;
 }
 .why-bars b {
